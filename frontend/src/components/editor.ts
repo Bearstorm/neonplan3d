@@ -1,5 +1,7 @@
 // 2D editor: floors, rooms (rectangles and free shapes), snapping, undo, background template.
 
+// the texts only the editor needs come with its bundle (added to the translations on load)
+import "../i18n-editor.ts";
 import { SIGN_DEFAULT } from "../neon-sign.ts";
 import { isStyleChoice, styleOptions } from "../style-select.ts";
 import { allStyles, newStyleId, setCustomStyles, styleById, type CustomStyle, type StyleDef } from "../looks.ts";
@@ -19,10 +21,15 @@ import { cornerPoint, nearestOnPath, onWall, pipePath, type P3 } from "../geomet
 import { connectionsAt, laidPipe, nearestOnOutline, planConnection, poolNodeAt, runLead, runsOnWall, splitPipe, type Connection, type ConnectVia, type WallRun } from "../pool-runs.ts";
 import { devicePorts, FILTER_VALVES, jointPortAt, jointPorts, nodePart, poolPortFlow, portFlow, splitNode, type PortName } from "../pool-ports.ts";
 import { holeInRoom } from "../geometry/holes.ts";
+import { turnedBackground } from "../geometry/background.ts";
 import { weatherEntity, isRainSource } from "../weather.ts";
 import { isOutageSource } from "../outage.ts";
 import { SHOW_PRESENCE } from "../flags.ts";
-import { hasFeature, labOn, manualUrl, released, shopUrl, UNRELEASED } from "../features.ts";
+import { hasFeature, labOn, manualUrl, registerUrl, released, shopUrl, UNRELEASED } from "../features.ts";
+import { fitText, type HintKey } from "../fit-hints.ts";
+import { REPO_URL, STAR_KEY, starAskDue } from "../star-ask.ts";
+import { FINISH_ROLES, FINISH_SWATCHES, finishHex, finishRolesOf, type FinishRole } from "../finishes.ts";
+import { hasLiveParts, type PackSlot } from "../live-parts.ts";
 import { loadLocate } from "../load-locate.ts";
 import { isBeta, supporterUrl } from "../beta.ts";
 import { openPrint } from "../print.ts";
@@ -32,10 +39,10 @@ import { backdropImage } from "../backdrop.ts";
 import { screenName, setScreenName, setVoiceArea, setVoiceHere, setVoicePipeline, voiceArea, voiceOnHere, voicePipeline } from "../load-voice.ts";
 import { doorbellCamera, doorbellEntities, directorOnHere, HOLD_DEFAULT, HOLD_MAX, HOLD_MIN, setDirectorHere, type DirectorSettings } from "../director.ts";
 import { deviceSensors, energySummary, flowSegments, gridPoint, hubPoint, inverterToGrid, powerSensorFor, proposeEnergySensors, type EnergyPrefs, type FlowSegment, proposeMeters } from "../energy.ts";
-import { CLIMATE_ATTRS, isPulseDrive, isStatusSensor, robotRoomSensor, slatTilt, TOGGLE_KINDS } from "../devices.ts";
-import { homeBuilding, OSM_COPYRIGHT, planMiddle, mapToPlan, SURROUND_RADII, turnMap, hiddenBuildings, mapCorners, ownOutline, surroundFloorId } from "../surroundings.ts";
+import { CLIMATE_ATTRS, isPulseDrive, robotRoomSensor, slatTilt, TOGGLE_KINDS } from "../devices.ts";
+import { homeBuilding, OSM_COPYRIGHT, planMiddle, mapToPlan, SURROUND_RADII, turnMap, hiddenBuildings, mapCorners, ownOutline, surroundFloorId, atGroundLevel, ownUnderPlan } from "../surroundings.ts";
 import { loadOsm } from "../load-osm.ts";
-import { activeSections, sectionFloor, sectionOverhang, dormerParent, effectiveDormer, proposeDormer, sectionGeometry, floorOutline, polygonBox, headroomLines, ridgeHeight, sectionAbove, sectionCutsBelow, roofSectionsFromRooms, sectionFrame, sectionTurn, turnPoint, turnSectionAbout, wallTopUnder } from "../roof-sections.ts";
+import { activeSections, sectionFloor, sectionOverhang, dormerParent, effectiveDormer, proposeDormer, sectionGeometry, floorOutline, polygonBox, headroomLines, ridgeHeight, sectionAbove, sectionCutsBelow, roofSectionsFromRooms, sectionFrame, sectionTurn, turnPoint, turnSectionAbout, wallTopUnder, mansardUpperPitch, MANSARD_UPPER_MIN, MANSARD_UPPER_MAX } from "../roof-sections.ts";
 import { bestFace, clampField, faceAt, faceCompass, fieldFace, fieldModules, GROUND, moveField, pointOnFace, proposeField, proposeGroundField, proposeWindow, proposeWallField, roofFaces, rowCounts, turnGroundField, fieldCenter, wallFaces, windowAsField, windowCorners, onFace, onField, rayOnFace, type RoofFace } from "../solar.ts";
 import type { SurfaceGrab, SurfaceRay } from "../viewer/viewer3d.ts";
 import { storedImageIds } from "../transfer.ts";
@@ -59,11 +66,12 @@ import { type CarLinks, type Background, OUTDOOR_TOP, sidelightLayout, DEFAULT_W
   zonesOf,
 } from "../model.ts";
 import { furnishRoom, PACKAGES, type PackageId } from "../packages.ts";
-import { edgeReach, generateWalls, locateOpening, openingHost, pointOnRoomEdge, type Wall } from "../geometry/walls.ts";
+import { edgeReach, freeOpeningTurned, generateWalls, locateOpening, openingHost, pointOnRoomEdge, type Wall, type WallSource } from "../geometry/walls.ts";
 import { formatNumber, languageReady, loadLanguage, translate, type I18nKey } from "../i18n.ts";
 import { iconPath } from "../icons.ts";
-import { moduleAreaFields, moduleFurnitureFields, moduleHelp, moduleRoomFields, modulePipeRules, moduleSettings, moduleWaits, syncModules, type ModuleField, type ModuleHost, type PipeRules } from "../modules.ts";
+import { moduleAreaFields, moduleFurnitureFields, moduleHelp, moduleLibraryEntries, modulePages, moduleRoomFields, modulePipeRules, moduleSettings, moduleWaits, syncModules, type ModuleField, type ModuleHost, type ModulePage, type PipeRules } from "../modules.ts";
 import { pipePlanner } from "../pipe-planner.ts";
+import { furnitureEntityFilter, isCameraModel, linkCameraModel } from "../furniture-links.ts";
 import {
   bounds,
   centroid,
@@ -111,6 +119,8 @@ import {
   openingPreset,
   type OpeningPreset,
   floorElevation,
+  linkedFloorElevation,
+  moveFloorInHouse,
   furnitureCorner,
   resizeFurniture,
   roomTiles,
@@ -164,12 +174,13 @@ import { planLabel } from "./plan-picker.ts";
 import { deleteDiagnostics, getDiagnostics, setDiagnostics, type DiagnosticsStatus } from "../api.ts";
 import { load3d } from "../load3d.ts";
 import "./library.ts";
-import { basicTypes, buildIndex, roomKindOf, type LibraryEntry } from "../library-index.ts";
-import { packsVersion as libPacksVersion } from "../packs.ts";
+import { basicTypes, buildIndex, roomKindOf, shopText, type LibraryEntry, type Previews } from "../library-index.ts";
+import { getPreviews } from "../api.ts";
+import { packsVersion as libPacksVersion, type PackItem } from "../packs.ts";
 import type { WallMode } from "../viewer/viewer3d.ts";
 import { furnitureName } from "../furniture-names.ts";
 import { furnitureShown } from "../show-if.ts";
-import { furnitureSize, isElectric, isPackHeater, isPackSensor, isPackType, isRobotVacuum, mountBase, packDisplay, packItem, packItemName, packMotion, packName, packSpinAxis, packType, setPacks, type FurniturePack } from "../packs.ts";
+import { fixedSize, furnitureSize, isElectric, isPackType, isRobotVacuum, mountBase, packDisplay, packItem, packItemName, packMotion, packName, packSpinAxis, packType, setPacks, setPlanItems, type FurniturePack } from "../packs.ts";
 
 /** Items that can be fixed against moving. */
 type FixKind = "room" | "opening" | "furniture" | "device" | "wall" | "outdoor";
@@ -233,7 +244,7 @@ const turnBy = (a: number, d: number): number => {
 };
 
 /** Topics of the ⚙ settings menu (everything that belongs to the whole plan). */
-type SettingsTopic = "plans" | "house" | "weather" | "director" | "voice" | "locate" | "favorites" | "styles" | "backdrop" | "terrain" | "surroundings" | "backup" | "modules" | "fun" | "cards" | "diagnostics";
+type SettingsTopic = "plans" | "house" | "weather" | "director" | "voice" | "locate" | "favorites" | "styles" | "backdrop" | "terrain" | "surroundings" | "backup" | "modules" | "fun" | "cards" | "diagnostics" | `page:${string}`;
 
 /** Wall view side bar: what stands or hangs at a wall, by kind. */
 const WALL_CATS: Record<string, string[]> = {
@@ -369,6 +380,12 @@ function volumeMeter(type: string): boolean {
 /** Any entity (the condition of "only show while …" may watch anything). */
 const ANY_ENTITY = (_id: string) => true;
 
+// Where the pointer last went down: a dialog closes by a click on its veil only when the press began there too.
+// Marking a name with the mouse and letting go outside the dialog is a click on the veil as well, and closed it.
+let pressedOn: EventTarget | null = null;
+if (typeof document !== "undefined") document.addEventListener("pointerdown", (e) => (pressedOn = e.composedPath()[0] ?? null), true);
+const onVeil = (e: Event): boolean => e.target === e.currentTarget && (pressedOn === null || pressedOn === e.currentTarget);
+
 export class Fp3dEditor extends LitElement {
   static properties = {
     _shiftX: { state: true },
@@ -461,6 +478,7 @@ export class Fp3dEditor extends LitElement {
     _fixedHint: { state: true },
     _phoneHint: { state: true },
     _diagInvite: { state: true },
+    _starAsk: { state: true },
     _floorMenu: { state: true },
     _openingPreset: { state: true },
     _measureLen: { state: true },
@@ -468,10 +486,10 @@ export class Fp3dEditor extends LitElement {
     _rectSize: { state: true },
     _tool: { state: true },
     _toolMenu: { state: true },
-    _settingsMenu: { state: true },
     _sideWidth: { state: true },
     _moduleMsg: { state: true },
     _settingsDialog: { state: true },
+    _settingsNav: { state: true },
     _toolOpen: { state: true },
     _viewMenu: { state: true },
     _draft: { state: true },
@@ -550,7 +568,13 @@ export class Fp3dEditor extends LitElement {
   private lastFurnTap: { id: string; t: number } | null = null;
   /** Whether Shift is held (the 3D views report taps without their keys). */
   private shiftHeld = false;
-  private readonly onShift = (e: KeyboardEvent) => (this.shiftHeld = e.shiftKey);
+  private readonly onShift = (e: KeyboardEvent) => {
+    this.shiftHeld = e.shiftKey;
+    if (e.key === " ") this.spaceHeld = false;
+  };
+  /** Space is held down: a mouse drag pans the plan and never grabs an item (#1179). */
+  private spaceHeld = false;
+  private readonly onBlur = () => (this.spaceHeld = false);
   /** Library pictures for the wall view's side bar (type -> image). */
   private kitPics = new Map<string, string>();
   private kitPicsAsked = new Set<string>();
@@ -692,6 +716,8 @@ export class Fp3dEditor extends LitElement {
   /** A one-time invitation for admins to switch on the usage reports (while they are off and it was not closed). */
   private declare _diagInvite: boolean;
   private diagInviteChecked = false;
+  private declare _starAsk: boolean;
+  private starAskChecked = false;
   private fixedPan = false;
   /** Frame the 3D half again after the next render (the roof tool shows the whole house). */
   private reframe3d = false;
@@ -711,13 +737,14 @@ export class Fp3dEditor extends LitElement {
   /** The toolbar menu open (its group), and which tool's choices are unfolded in it. */
   private declare _toolMenu: string | null;
   /** The ⚙ menu in the toolbar is open; the global settings dialog shown (its topic). */
-  private declare _settingsMenu: boolean;
   /** Width of the side bar (px), dragged at its left edge and remembered per browser (#620). */
   private declare _sideWidth: number;
   /** What the last module import said (the ⚙ Module dialog). */
   private declare _moduleMsg: { ok: boolean; text: string } | null;
   private sideDrag: { x: number; width: number } | null = null;
   private declare _settingsDialog: SettingsTopic | null;
+  /** Card templates need the dialog's whole width: the topics fold away there until asked for. */
+  private declare _settingsNav: boolean;
   private declare _toolOpen: Tool | null;
   /** The view menu of the toolbar (fit, 3D beside, wall view, lock) is open. */
   private declare _viewMenu: boolean;
@@ -825,6 +852,7 @@ export class Fp3dEditor extends LitElement {
     this._openingPreset = "door";
     this._phoneHint = true;
     this._diagInvite = false;
+    this._starAsk = false;
     this._mapStartOff = false;
     try {
       this._phoneHint = localStorage.getItem("neonplan3d.phoneHint") !== "0";
@@ -883,7 +911,6 @@ export class Fp3dEditor extends LitElement {
     this._rectSize = [4, 3];
     this._tool = "select";
     this._toolMenu = null;
-    this._settingsMenu = false;
     let width = 320;
     try {
       width = Number(localStorage.getItem("neonplan3d.sideWidth")) || 320;
@@ -893,6 +920,7 @@ export class Fp3dEditor extends LitElement {
     this._sideWidth = Math.min(640, Math.max(280, width));
     this._moduleMsg = null;
     this._settingsDialog = null;
+    this._settingsNav = false;
     this._toolOpen = null;
     this._viewMenu = false;
     this._draft = [];
@@ -921,12 +949,14 @@ export class Fp3dEditor extends LitElement {
     super.connectedCallback();
     window.addEventListener("keydown", this.onKey);
     window.addEventListener("keyup", this.onShift);
+    window.addEventListener("blur", this.onBlur);
   }
 
   disconnectedCallback(): void {
     super.disconnectedCallback();
     window.removeEventListener("keydown", this.onKey);
     window.removeEventListener("keyup", this.onShift);
+    window.removeEventListener("blur", this.onBlur);
     this.resizeObserver?.disconnect();
   }
 
@@ -965,6 +995,8 @@ export class Fp3dEditor extends LitElement {
       if (!this._doc.floors.some((f) => f.id === this._floorId)) this._floorId = this._doc.floors[0]?.id ?? null;
       if (!this.floor?.rooms.some((r) => r.id === this._roomId)) this._roomId = null;
     }
+    // the items the plan carries itself, as edited here (an edit, undo and redo show at once)
+    setPlanItems("editor", this._doc?.settings.items);
   }
 
   protected firstUpdated(): void {
@@ -1359,8 +1391,32 @@ export class Fp3dEditor extends LitElement {
     }
   }
 
+  /** Once per page: two weeks after the first visit, an admin with a drawn plan is asked for a star (star-ask.ts). */
+  private checkStarAsk(): void {
+    if (this.starAskChecked || !this.hass || !this.isAdmin) return;
+    this.starAskChecked = true;
+    try {
+      const rooms = this._doc.floors.reduce((n, f) => n + f.rooms.length, 0);
+      const due = starAskDue(localStorage.getItem(STAR_KEY), Date.now(), rooms);
+      if (due.store) localStorage.setItem(STAR_KEY, due.store);
+      this._starAsk = due.show;
+    } catch {
+      // no storage: never asked
+    }
+  }
+
+  private closeStarAsk(): void {
+    this._starAsk = false;
+    try {
+      localStorage.setItem(STAR_KEY, "0");
+    } catch {
+      // no storage: gone for this visit
+    }
+  }
+
   protected updated(): void {
     this.checkDiagInvite();
+    this.checkStarAsk();
     // the settings dialog shows its section unfolded (its summary is hidden there)
     if (this._settingsDialog) for (const d of this.renderRoot.querySelectorAll<HTMLDetailsElement>(".fp3d-dialog details")) d.open = true;
     // the item preview is placed in window coordinates; with the 3D view beside the plan an ancestor becomes its
@@ -1523,7 +1579,7 @@ export class Fp3dEditor extends LitElement {
       });
     }
     // the corners of the houses on the map (the template on the ground floor)
-    if (this.floor && this.floor.id === surroundFloorId(this._doc)) others.push(...mapCorners(this._doc));
+    if (this.floor && atGroundLevel(this._doc, this.floor)) others.push(...mapCorners(this._doc));
     // 1. corners of rooms
     let best: Vec2 | null = null;
     let bestD = thr;
@@ -1647,7 +1703,8 @@ export class Fp3dEditor extends LitElement {
       return;
     }
     if (this.pointers.size > 2) return;
-    if (e.button === 1 || e.button === 2 || !this.floor) {
+    // Space held: a drag only pans the plan, whatever lies under the pointer (as in drawing tools, #1179)
+    if (e.button === 1 || e.button === 2 || !this.floor || (this.spaceHeld && e.pointerType === "mouse")) {
       // the right button: dragged it moves the plan, a click without moving opens the item's menu (D518)
       if (e.button === 2) this.rightPress = { at: local, target: e.target as Element, moved: false };
       this.drag = { kind: "pan", last: local };
@@ -3006,6 +3063,11 @@ export class Fp3dEditor extends LitElement {
     const H = this.floor?.height ?? 2.5;
     const slope = w.slope ?? null;
     const setSlope = (s: [number, number] | null) => this.updateFreeWall({ slope: s ? [Math.round(Math.max(0.05, s[0]) * 1000) / 1000, Math.round(Math.max(0.05, s[1]) * 1000) / 1000] : null });
+    // its own colour on both sides (#1101): the homely styles show it, like a room's wall colours
+    const setColour = (hex: string | null) => {
+      this.updateFreeWall({ color: hex });
+      if (hex) this.showWallColours();
+    };
     return html`<section>
       <div class="fp3d-h3row"><h3>${this.t("free_wall")}</h3>${this.fixButton("wall", w.id)}</div>
       <div class="fp3d-form">
@@ -3020,6 +3082,11 @@ export class Fp3dEditor extends LitElement {
         ${admin
           ? html`<button class="fp3d-btn" aria-pressed=${!!slope} title=${this.t("wall_slope_hint")} @click=${() => setSlope(slope ? null : [w.height ?? H, w.height ?? H])}>◢ ${this.t("wall_slope")}</button>`
           : nothing}
+      </div>
+      <div class="fp3d-wall-all">
+        <span>🎨 ${this.t("color")}</span>
+        <input type="color" title=${this.t("color")} ?disabled=${!admin} .value=${w.color ?? "#f0ede8"} @change=${(e: Event) => setColour((e.target as HTMLInputElement).value)} />
+        ${admin && w.color ? html`<button class="fp3d-btn" title=${this.t("color_reset")} @click=${() => setColour(null)}>↺</button>` : nothing}
       </div>
       ${admin
         ? html`<div class="fp3d-actions">
@@ -3148,6 +3215,12 @@ export class Fp3dEditor extends LitElement {
     const path = e.composedPath();
     if (path.some((el) => el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement)) return;
     if (!this.isConnected || !this.offsetParent) return;
+    if (e.key === " " && !(e.target instanceof HTMLButtonElement) && !path.some((el) => el instanceof HTMLButtonElement)) {
+      // held for panning: the page must not scroll
+      this.spaceHeld = true;
+      e.preventDefault();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     // the wall view has its own keys: Delete there must never reach what is chosen in the plan behind it
     // (it took the whole pool with every pipe); only undo and redo still work from here
@@ -3307,7 +3380,8 @@ export class Fp3dEditor extends LitElement {
     const floors = this._doc.floors;
     const id = uid("floor");
     const name = ha?.name ?? (floors.length === 0 ? this.t("default_floor") : this.t("new_floor", { n: floors.length }));
-    const floor = { ...newFloor(id, name, floorElevation(floors, ha?.level)), ha_floor: ha?.floor_id ?? null };
+    const haLevel = (f: Floor) => (f.ha_floor ? this.hass?.floors?.[f.ha_floor]?.level : null);
+    const floor = { ...newFloor(id, name, linkedFloorElevation(floors, ha?.level, haLevel)), ha_floor: ha?.floor_id ?? null };
     const next = structuredClone(this._doc);
     // floors are kept from bottom to top
     const at = next.floors.findIndex((f) => f.elevation > floor.elevation);
@@ -3328,12 +3402,16 @@ export class Fp3dEditor extends LitElement {
     this.fit();
   }
 
+  /**
+   * The floor one place up or down the house: it swaps heights with its neighbour (only the order in the list was
+   * swapped before, which nobody saw – the house stands by the floors' elevations, #1352).
+   */
   private moveFloor(dir: -1 | 1): void {
-    const i = this._doc.floors.findIndex((f) => f.id === this._floorId);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= this._doc.floors.length) return;
+    if (!this._floorId) return;
     const next = structuredClone(this._doc);
-    [next.floors[i], next.floors[j]] = [next.floors[j], next.floors[i]];
+    const moved = moveFloorInHouse(next.floors, this._floorId, dir);
+    if (!moved) return;
+    next.floors = moved;
     this.setDoc(next);
   }
 
@@ -3466,7 +3544,9 @@ export class Fp3dEditor extends LitElement {
     const floor = this.floor;
     const id = this._roofId;
     if (!floor || !id || !this.isAdmin) return;
-    const outline = floorOutline(floor.rooms, floor.walls ?? [], this._doc.settings.wall_exterior, this._doc.settings.wall_interior);
+    const [ext, int] = [this._doc.settings.wall_exterior, this._doc.settings.wall_interior];
+    // (walls that do not close – a carport, a side left open – gave no outline and the button did nothing, #1390)
+    const outline = floorOutline(floor.rooms, floor.walls ?? [], ext, int) ?? floorOutline(floor.rooms, floor.walls ?? [], ext, int, true);
     if (!outline) return;
     const points = outline.map(([x, z]) => [round(x), round(z)] as Vec2);
     this.updateRoofSection({ shape: "flat", points, ...polygonBox(points) });
@@ -4709,7 +4789,10 @@ export class Fp3dEditor extends LitElement {
             : html`${num(`${this.t("roof_eave")} ${pent ? "" : sideA}`, sec.eave_a, (v) => set({ eave_a: v }))}
               ${pent ? nothing : num(`${this.t("roof_eave")} ${sideB}`, sec.eave_b, (v) => set({ eave_b: v }))}
               ${deg(`${this.t("roof_pitch_short")} ${pent ? "" : sideA}`, sec.pitch_a, (v) => set({ pitch_a: Math.min(75, v) }))}
-              ${pent ? nothing : deg(`${this.t("roof_pitch_short")} ${sideB}`, sec.pitch_b, (v) => set({ pitch_b: Math.min(75, v) }))}`}
+              ${pent ? nothing : deg(`${this.t("roof_pitch_short")} ${sideB}`, sec.pitch_b, (v) => set({ pitch_b: Math.min(75, v) }))}
+              ${sec.shape === "mansard"
+                ? this.num(this.t("roof_pitch_upper"), mansardUpperPitch(sec), (v) => set({ pitch_upper: Math.min(MANSARD_UPPER_MAX, Math.max(MANSARD_UPPER_MIN, round(v))) }), 1, MANSARD_UPPER_MIN)
+                : nothing}`}
           ${num(this.t("roof_base"), sec.base, (v) => set({ base: v }))}
           <label class="fp3d-field" title=${this.t("roof_on_floor_hint")}
             >${this.t("roof_on_floor")}
@@ -5175,6 +5258,17 @@ export class Fp3dEditor extends LitElement {
     this.selectItem("furniture", item.id);
   }
 
+  /**
+   * A camera model set from the library takes a Home Assistant camera (#1395): the camera's pin goes where the model
+   * stands, and the model becomes its look – as if the camera had been placed first and then given this model.
+   */
+  private furnitureToCameraLook(f: Furniture, id: string): void {
+    if (!this.isAdmin) return;
+    this.change((doc, floor) => linkCameraModel(doc.floors, floor, f.id, id));
+    this._furnitureId = null;
+    this.selectItem("device", id);
+  }
+
   /** Turn a furniture item linked by hand back into a plain device pin at its place. */
   private furnitureToDevice(f: Furniture): void {
     const id = f.entity;
@@ -5216,7 +5310,9 @@ export class Fp3dEditor extends LitElement {
     const [w, d, h0] = furnitureSize(type);
     // stairs reach up to the next floor
     const above = this._doc.floors.filter((f) => f.elevation > floor.elevation).sort((p, q) => p.elevation - q.elevation)[0];
-    const h = STAIR_TYPES.has(type) ? round(above ? above.elevation - floor.elevation : floor.height + 0.25) : h0;
+    // … a pack's stairs too (the ones that open the floor above): they came 3.8 m tall whatever the storey (#1229)
+    const stairs = STAIR_TYPES.has(type) || !!packItem(type)?.hole;
+    const h = stairs ? round(above ? above.elevation - floor.elevation : floor.height + 0.25) : h0;
     const room = this.room;
     const [x, z] = room ? centroid(room.points) : this.toWorld(this._size.w / 2, this._size.h / 2);
     let rotation = 0;
@@ -5564,9 +5660,22 @@ export class Fp3dEditor extends LitElement {
     this._shiftZ = 0;
   }
 
-  /** What belongs to the house as a whole and moves with "all floors": roof sections, cables, meter, hologram. */
-  private moveHouseExtras(doc: Building, mv: (p: Vec2) => Vec2): void {
+  /**
+   * What belongs to the house as a whole and moves with "all floors": roof sections, cables, meter, hologram. With
+   * `turn` (90° steps of the whole house) a section turns about its own pivot as well: its ridge, its roof windows and
+   * solar fields (placed on its faces) stay where they belong (#1124).
+   */
+  private moveHouseExtras(doc: Building, mv: (p: Vec2) => Vec2, turn = 0): void {
     for (const s of doc.settings.roof.sections ?? []) {
+      if (turn && !(s.points && s.points.length >= 3)) {
+        const pivot: Vec2 = s.pivot ?? [(s.x0 + s.x1) / 2, (s.z0 + s.z1) / 2];
+        const [px, pz] = mv(pivot);
+        const [dx, dz] = [px - pivot[0], pz - pivot[1]];
+        [s.x0, s.x1, s.z0, s.z1] = [round(s.x0 + dx), round(s.x1 + dx), round(s.z0 + dz), round(s.z1 + dz)];
+        if (s.pivot) s.pivot = [px, pz];
+        s.rotation = (((s.rotation ?? 0) + turn) % 360) || null;
+        continue;
+      }
       const corners = [mv([s.x0, s.z0]), mv([s.x1, s.z0]), mv([s.x1, s.z1]), mv([s.x0, s.z1])];
       s.x0 = Math.min(...corners.map((c) => c[0]));
       s.x1 = Math.max(...corners.map((c) => c[0]));
@@ -5582,9 +5691,13 @@ export class Fp3dEditor extends LitElement {
   }
 
   /** Turn everything on the floor by 90° (clockwise in the plan) about the middle of its rooms: when a floor was drawn the wrong way round. */
-  private turnFloor(): void {
+  private async turnFloor(): Promise<void> {
+    if (!this.floor || !this.isAdmin) return;
+    // a background picture turns about its middle: its height (from the picture) is needed, also on the other floors
+    const pics = (this._shiftAll ? this._doc.floors : [this.floor]).map((f) => f.background?.image_id).filter((id): id is string => !!id && !this._images[id]);
+    if (pics.length) await Promise.all(pics.map((id) => this.loadImage(id)));
     const floor = this.floor;
-    if (!floor || !this.isAdmin) return;
+    if (!floor) return;
     // with "all floors" the house turns about the middle of every room on every floor
     const pts = (this._shiftAll ? this._doc.floors : [floor]).flatMap((f) => f.rooms.flatMap((r) => r.points));
     if (!pts.length) return;
@@ -5608,15 +5721,12 @@ export class Fp3dEditor extends LitElement {
         w.a = mv(w.a);
         w.b = mv(w.b);
       }
-      if (f.background) {
-        [f.background.x, f.background.z] = mv([f.background.x, f.background.z]);
-        f.background.rotation = ((f.background.rotation ?? 0) + 90) % 360;
-      }
+      if (f.background) f.background = turnedBackground(f.background, this._images[f.background.image_id]?.aspect ?? 1, mv);
     };
     if (this._shiftAll) {
       this.change((doc) => {
         for (const f of doc.floors) one(f);
-        this.moveHouseExtras(doc, mv);
+        this.moveHouseExtras(doc, mv, 90);
       });
     } else this.change((_, f) => one(f));
   }
@@ -5722,7 +5832,7 @@ export class Fp3dEditor extends LitElement {
       this.newsLater = true;
       this.requestUpdate();
     };
-    return html`<div class="fp3d-news-veil" @click=${(e: Event) => e.target === e.currentTarget && ((this.newsLater = true), this.requestUpdate())}>
+    return html`<div class="fp3d-news-veil" @click=${(e: Event) => onVeil(e) && ((this.newsLater = true), this.requestUpdate())}>
       <div class="fp3d-news" role="dialog" aria-label=${this.t("news_pets_title")}>
         <div class="fp3d-news-pic">🐱 🐶 🐰 🐟</div>
         <h3>${this.t("news_pets_title")}</h3>
@@ -5958,73 +6068,70 @@ export class Fp3dEditor extends LitElement {
   }
 
   /**
-   * ⚙ Settings: everything that belongs to the whole plan, not to a floor, a room or an item – the house, weather
-   * and warnings, the live director, voice control, favourites, the background, the ground, the backup and the
-   * modules. One button in the toolbar opens the list; a topic opens as a dialog over the plan.
+   * ⚙ Settings: everything that belongs to the whole plan, not to a floor, a room or an item. One button in the
+   * toolbar opens the settings page: the topics in five groups on the left, the chosen topic on the right.
    */
   private renderSettingsMenu(closeTools: () => void) {
-    const admin = this.isAdmin;
-    const open = this._settingsMenu;
-    const all: { key: SettingsTopic; icon: string; label: string; admin: boolean }[] = [
-      { key: "plans", icon: "🏘", label: this.t("plans_title"), admin: true },
-      { key: "house", icon: "🏠", label: this.t("settings_house"), admin: true },
-      { key: "weather", icon: "🌦", label: this.t("settings_weather"), admin: true },
-      { key: "director", icon: "🎬", label: this.t("card_director"), admin: true },
-      { key: "voice", icon: "🎙", label: this.t("voice"), admin: false },
-      ...(released("locate") ? [{ key: "locate" as const, icon: "📡", label: this.t("locate"), admin: true }] : []),
-      { key: "favorites", icon: "⭐", label: this.t("favorites"), admin: true },
-      { key: "styles", icon: "🎨", label: this.t("styles_title"), admin: true },
-      { key: "backdrop", icon: "🖼", label: this.t("backdrop"), admin: true },
-      { key: "terrain", icon: "⛰", label: this.t("terrain"), admin: true },
-      { key: "surroundings", icon: "🗺", label: this.t("surround"), admin: true },
-      { key: "backup", icon: "💾", label: this.t("backup"), admin: true },
-      { key: "modules", icon: "🧩", label: this.t("settings_modules"), admin: true },
-      { key: "fun", icon: "🎈", label: this.t("fun_title"), admin: true },
-      { key: "cards", icon: "🖥", label: this.t("card_templates"), admin: true },
-      ...(released("diagnostics") ? [{ key: "diagnostics" as const, icon: "🛟", label: this.t("diag_menu"), admin: true }] : []),
-    ];
-    const topics = all.filter((t) => admin || !t.admin);
-    const toggle = () => {
+    const open = () => {
       closeTools();
-      this._settingsMenu = !open;
+      const topics = this.settingsGroups().flatMap((g) => g.topics);
+      // the topic looked at last, else the first one; never the assistant of Live Presence
+      const last = topics.find((t) => t.key === this.settingsLast && t.key !== "locate") ?? topics.find((t) => t.key !== "locate");
+      if (last) this.pickTopic(last.key);
     };
     return html`<div class="fp3d-seg fp3d-seg-menu fp3d-seg-settings">
-      <div class="fp3d-menu-wrap">
-        <button aria-haspopup="menu" aria-expanded=${open} title=${this.t("settings")} @click=${toggle}>
-          ⚙ <span class="fp3d-settings-word">${this.t("settings")}</span> <span class="fp3d-caret">▾</span>
-        </button>
-        ${open
-          ? html`<div class="fp3d-menu-veil" @click=${() => (this._settingsMenu = false)}></div>
-              <div class="fp3d-menu fp3d-menu-right" role="menu">
-                ${topics.map(
-                  (t) => html`<button
-                    role="menuitem"
-                    class="fp3d-menu-item"
-                    @click=${() => {
-                      this._settingsMenu = false;
-                      // locating has its own assistant (a bundle of its own), not a dialog
-                      if (t.key === "locate") {
-                        // Live Presence works on one plan: its rooms, doors and scanners
-                        if ((this.locatePlan ?? MAIN_PLAN) !== (this.planId ?? MAIN_PLAN)) {
-                          alert(this.t("plan_locate_other", { name: planLabel(this.hass, this.plans ?? [], this.locatePlan ?? MAIN_PLAN) }));
-                          return;
-                        }
-                        if (this.hass) void loadLocate().then((m) => m.openLocateSetup(this.hass!, this._doc, () => this.hass, (look) => this.setSettings({ person_look: look === "figure" ? null : look })));
-                        return;
-                      }
-                      this._settingsDialog = t.key;
-                      if (t.key === "diagnostics") void this.loadDiagnostics();
-                      // the modules' sentences for the voice list: loaded here as well (the editor is its own bundle), once per opening
-                      if (t.key === "voice" && this.hass) void syncModules(this.hass, this.packs ?? []).then(() => this.requestUpdate());
-                    }}
-                  >
-                    ${t.icon} ${t.label}
-                  </button>`,
-                )}
-              </div>`
-          : nothing}
-      </div>
+      <button aria-pressed=${!!this._settingsDialog} title=${this.t("settings")} @click=${open}>⚙ <span class="fp3d-settings-word">${this.t("settings")}</span></button>
     </div>`;
+  }
+
+  /** The topic the settings page showed last (it opens there again). */
+  private settingsLast: SettingsTopic | null = null;
+
+  /** The settings' topics by group, as the page's navigation lists them. */
+  private settingsGroups(): { label: string; topics: { key: SettingsTopic; label: string }[] }[] {
+    const admin = this.isAdmin;
+    const topic = (key: SettingsTopic, label: string, needsAdmin = true) => ({ key, label, needsAdmin });
+    const groups = [
+      {
+        label: this.t("settings_group_house"),
+        topics: [topic("plans", this.t("plans_title")), topic("house", this.t("settings_house")), topic("terrain", this.t("terrain")), topic("surroundings", this.t("surround")), topic("backdrop", this.t("backdrop"))],
+      },
+      { label: this.t("settings_group_look"), topics: [topic("styles", this.t("styles_title")), topic("weather", this.t("settings_weather")), topic("favorites", this.t("favorites"))] },
+      { label: this.t("settings_group_screens"), topics: [topic("cards", this.t("card_templates")), topic("director", this.t("card_director"))] },
+      {
+        label: this.t("settings_group_extensions"),
+        topics: [
+          topic("modules", this.t("settings_modules")),
+          // a module's own pages (a workshop) stand beside the modules
+          ...this.modulePages().map((p) => topic(`page:${p.id}`, p.title)),
+          topic("fun", this.t("fun_title")),
+          topic("voice", this.t("voice"), false),
+          ...(released("locate") ? [topic("locate", this.t("locate"))] : []),
+        ],
+      },
+      { label: this.t("settings_group_system"), topics: [topic("backup", this.t("backup")), ...(released("diagnostics") ? [topic("diagnostics", this.t("diag_menu"))] : [])] },
+    ];
+    return groups.map((g) => ({ label: g.label, topics: g.topics.filter((t) => admin || !t.needsAdmin) })).filter((g) => g.topics.length);
+  }
+
+  /** A topic was chosen, in the page's navigation or by the toolbar's button. */
+  private pickTopic(key: SettingsTopic): void {
+    // locating has its own assistant (a bundle of its own), not a page
+    if (key === "locate") {
+      // Live Presence works on one plan: its rooms, doors and scanners
+      if ((this.locatePlan ?? MAIN_PLAN) !== (this.planId ?? MAIN_PLAN)) {
+        alert(this.t("plan_locate_other", { name: planLabel(this.hass, this.plans ?? [], this.locatePlan ?? MAIN_PLAN) }));
+        return;
+      }
+      if (this.hass) void loadLocate().then((m) => m.openLocateSetup(this.hass!, this._doc, () => this.hass, (look) => this.setSettings({ person_look: look === "figure" ? null : look })));
+      return;
+    }
+    this._settingsDialog = key;
+    this._settingsNav = false;
+    this.settingsLast = key;
+    if (key === "diagnostics") void this.loadDiagnostics();
+    // the modules' sentences for the voice list: loaded here as well (the editor is its own bundle), once per opening
+    if (key === "voice" && this.hass) void syncModules(this.hass, this.packs ?? []).then(() => this.requestUpdate());
   }
 
   /** Opens a topic of ⚙ Settings as its dialog (the extensions page sends people to the fun packs). */
@@ -6041,7 +6148,7 @@ export class Fp3dEditor extends LitElement {
     const topic = this._settingsDialog;
     if (!topic) return nothing;
     const close = () => (this._settingsDialog = null);
-    const titles: Record<SettingsTopic, string> = {
+    const titles: Record<Exclude<SettingsTopic, `page:${string}`>, string> = {
       plans: this.t("plans_title"),
       house: this.t("settings_house"),
       weather: this.t("settings_weather"),
@@ -6095,14 +6202,40 @@ export class Fp3dEditor extends LitElement {
                           ? html`<fp3d-fun-packs .hass=${this.hass} .building=${this._doc} .packs=${this.packs} ?admin=${this.isAdmin} .edit=${(fn: (b: Building) => void) => this.change((d) => fn(d))}></fp3d-fun-packs>`
                           : topic === "cards"
                             ? html`<fp3d-card-templates .hass=${this.hass} .building=${this._doc} .plan=${this.planId ?? null} .initial=${this.openTemplate} ?admin=${this.isAdmin} .edit=${(fn: (b: Building) => void) => this.change((d) => fn(d))}></fp3d-card-templates>`
-                            : this.renderModuleSettings();
-    return html`<div class="fp3d-dialog-veil" @click=${(e: Event) => e.target === e.currentTarget && close()}>
-      <div class="fp3d-dialog ${topic === "cards" ? "fp3d-dialog-wide" : ""}" role="dialog" aria-label=${titles[topic]} tabindex="-1" @keydown=${(e: KeyboardEvent) => e.key === "Escape" && close()}>
-        <div class="fp3d-dialog-head">
-          <h3>${titles[topic]}</h3>
+                            : topic.startsWith("page:")
+                              ? this.renderModulePage(topic.slice(5))
+                              : this.renderModuleSettings();
+    // one dialog for all topics: they stand in groups on the left, the chosen one on the right; the card templates
+    // and a module's page (a workshop with its 3D view) take the room of a wide page, their topics folded away
+    const groups = this.settingsGroups();
+    const wide = topic === "cards" || topic.startsWith("page:");
+    const folded = wide && !this._settingsNav;
+    return html`<div class="fp3d-dialog-veil" @click=${(e: Event) => onVeil(e) && close()}>
+      <div class="fp3d-dialog fp3d-set ${wide ? "fp3d-set-slim" : ""} ${folded ? "fp3d-set-folded" : ""}" role="dialog" aria-label=${this.t("settings")} tabindex="-1" @keydown=${(e: KeyboardEvent) => e.key === "Escape" && close()}>
+        <div class="fp3d-dialog-head fp3d-set-head">
+          <h3>${this.t("settings")}</h3>
+          ${wide ? html`<button class="fp3d-btn fp3d-set-fold" aria-expanded=${!folded} @click=${() => (this._settingsNav = folded)}>${folded ? "▸" : "◂"} ${this.t("settings_topics")}</button>` : nothing}
           <button class="fp3d-btn" aria-label=${this.t("close")} @click=${close}>✕</button>
         </div>
-        <div class="fp3d-dialog-body">${body}</div>
+        <div class="fp3d-set-layout">
+          <nav class="fp3d-set-nav" aria-label=${this.t("settings")}>
+            ${groups.map(
+              (g) => html`<div class="fp3d-set-group">
+                <h4>${g.label}</h4>
+                ${g.topics.map(
+                  (t) => html`<button class="fp3d-set-item" aria-current=${t.key === topic} @click=${() => this.pickTopic(t.key)}>${t.label}</button>`,
+                )}
+              </div>`,
+            )}
+          </nav>
+          <select class="fp3d-set-pick" aria-label=${this.t("settings")} @change=${(e: Event) => this.pickTopic((e.target as HTMLSelectElement).value as SettingsTopic)}>
+            ${groups.map((g) => html`<optgroup label=${g.label}>${g.topics.map((t) => html`<option value=${t.key} ?selected=${t.key === topic}>${t.label}</option>`)}</optgroup>`)}
+          </select>
+          <div class="fp3d-set-main ${wide ? "fp3d-set-wide" : ""}">
+            <h3 class="fp3d-set-title">${topic.startsWith("page:") ? (this.modulePages().find((p) => `page:${p.id}` === topic)?.title ?? "") : titles[topic as keyof typeof titles]}</h3>
+            <div class="fp3d-dialog-body">${body}</div>
+          </div>
+        </div>
       </div>
     </div>`;
   }
@@ -6161,6 +6294,27 @@ export class Fp3dEditor extends LitElement {
     this._moduleMsg = { ok: failed.length === 0, text: [...done, ...failed].join(" · ") };
   }
 
+  /**
+   * "Rooms overlap" with the rooms it means: the pairs by name (the first two, then how many more); a tap selects
+   * the first room. In a plan of thirty rooms the bare sentence left one guessing which ones (#1195).
+   */
+  private renderOverlap(floor: Floor | null | undefined, warnings: string[]) {
+    const name = (id: string) => floor?.rooms.find((r) => r.id === id)?.name || "?";
+    const pairs = warnings.filter((w) => w.startsWith("overlap:")).map((w) => w.split(":").slice(1, 3));
+    const shown = pairs.slice(0, 2).map(([p, q]) => `${name(p)} / ${name(q)}`);
+    const more = pairs.length - shown.length;
+    const first = pairs[0]?.[0];
+    return html`<button
+      class="fp3d-warn fp3d-warn-btn"
+      title=${pairs.map(([p, q]) => `${name(p)} / ${name(q)}`).join(", ")}
+      @click=${() => {
+        if (first && floor?.rooms.some((r) => r.id === first)) this._roomId = first;
+      }}
+    >
+      ${this.t("overlap_warning")}${shown.length ? ` ${shown.join(", ")}${more > 0 ? ` +${more}` : ""}` : ""}
+    </button>`;
+  }
+
   protected render(): TemplateResult {
     const floor = this.floor;
     const walls = floor ? generateWalls(floor.rooms, { exterior: this._doc.settings.wall_exterior, interior: this._doc.settings.wall_interior }, floor.walls ?? []) : null;
@@ -6171,7 +6325,7 @@ export class Fp3dEditor extends LitElement {
           <div class="fp3d-toolbar">
             ${this._wallPick ? html`<div class="fp3d-pick-tip" style=${`left:${this.wallPickTip[0]}px;top:${this.wallPickTip[1]}px`} @click=${() => (this._wallPick = false)}>${this.t("hint_wall_pick")}</div>` : nothing}
             ${this.renderFloorMenu()} ${this.renderToolBar(floor)}
-            ${walls?.warnings.length ? html`<span class="fp3d-warn">${this.t("overlap_warning")}</span>` : nothing}
+            ${walls?.warnings.length ? this.renderOverlap(floor, walls.warnings) : nothing}
           </div>
           <div class="fp3d-stage-pair ${this._split ? "fp3d-split" : ""}" style=${this._split && !this.narrow ? `--fp3d-split:${Math.round(this._splitRatio * 100)}%` : ""}>
           <div class="fp3d-canvas-wrap">
@@ -6209,6 +6363,16 @@ export class Fp3dEditor extends LitElement {
                       ${this.t("diag_invite_look")}
                     </button>
                     <button class="fp3d-btn" @click=${() => this.closeDiagInvite()}>${this.t("diag_invite_later")}</button>
+                  </span>
+                </div>`
+              : nothing}
+            ${this._starAsk && !this._diagInvite
+              ? html`<div class="fp3d-diag-invite" role="note">
+                  <span><b>${this.t("star_title")}</b> ${this.t("star_text")}</span>
+                  <span class="fp3d-diag-invite-buttons">
+                    <a class="fp3d-btn primary" style="text-decoration:none" href=${REPO_URL} target="_blank" rel="noopener" @click=${() => this.closeStarAsk()}>${this.t("star_go")}</a>
+                    <button class="fp3d-btn" @click=${() => this.closeStarAsk()}>${this.t("star_done")}</button>
+                    <button class="fp3d-btn" @click=${() => this.closeStarAsk()}>${this.t("star_no")}</button>
                   </span>
                 </div>`
               : nothing}
@@ -6288,6 +6452,9 @@ export class Fp3dEditor extends LitElement {
   private renderMapStart(floor: Floor | undefined) {
     if (!this.isAdmin || !floor || floor.rooms.length || floor.id !== surroundFloorId(this._doc) || this._mapStartOff || this._diagInvite) return nothing;
     const ready = !!ownOutline(this._doc);
+    // the very first start of a plan: one line on the free customer account, unless packs from the shop are here
+    // (they come with a key) – it goes with this note, never to come back
+    const account = (this.packs ?? []).some((p) => !!p.instance || !!p.licensee);
     const off = () => {
       this._mapStartOff = true;
       try {
@@ -6297,9 +6464,11 @@ export class Fp3dEditor extends LitElement {
       }
     };
     return html`<div class="fp3d-diag-invite" role="note">
-      <span><b>🗺 ${this.t("map_start_title")}</b> ${this.t(ready ? "map_start_ready" : "map_start_text")}</span>
+      <span><b>🗺 ${this.t("map_start_title")}</b> ${this.t(ready ? "map_start_ready" : "map_start_text")}
+        ${account ? nothing : html`<br />🎁 ${fitText(this.hass?.language, "start_gift")}`}</span>
       <span class="fp3d-diag-invite-buttons">
         ${ready ? nothing : html`<button class="fp3d-btn primary" @click=${() => (this._settingsDialog = "surroundings")}>${this.t("map_start_load")}</button>`}
+        ${account ? nothing : html`<a class="fp3d-btn" style="text-decoration:none" href=${registerUrl(this.hass?.language)} target="_blank" rel="noopener">${fitText(this.hass?.language, "account_button")}</a>`}
         <button class="fp3d-btn" @click=${off}>${this.t(ready ? "map_start_ok" : "diag_invite_later")}</button>
       </span>
     </div>`;
@@ -6454,11 +6623,40 @@ export class Fp3dEditor extends LitElement {
   /** Sets the height of one edge of a room, and of every wall piece shared with it. */
   /** The parts another room splits an edge into (start distances along the edge), in order; one part when whole. */
   private edgeParts(room: Room, edge: number): number[] {
-    const floor = this.floor;
-    if (!floor) return [0];
-    const walls = generateWalls(floor.rooms, { exterior: this._doc.settings.wall_exterior, interior: this._doc.settings.wall_interior }, floor.walls ?? []).walls;
-    const starts = walls.flatMap((w) => w.sources.filter((s) => s.room_id === room.id && s.edge === edge).map((s) => s.t0));
+    const starts = this.edgeGroups().flatMap((g) => g.filter((s) => s.room_id === room.id && s.edge === edge).map((s) => s.t0));
     return starts.length ? [...new Set(starts)].sort((a, b) => a - b) : [0];
+  }
+
+  /** The room edges of every wall on this floor, standing or left out by a height of 0 (shared walls: both rooms). */
+  private edgeGroups(): WallSource[][] {
+    const floor = this.floor;
+    if (!floor) return [];
+    const { wall_exterior: ext, wall_interior: int } = this._doc.settings;
+    // asked for every wall row while the room is drawn: worked out once per state of the plan
+    const c = this._edgeGroupsCache;
+    if (c && c.rooms === floor.rooms && c.walls === floor.walls && c.ext === ext && c.int === int) return c.groups;
+    const res = generateWalls(floor.rooms, { exterior: ext, interior: int }, floor.walls ?? []);
+    const groups = [...res.walls.map((w) => w.sources), ...res.noWalls];
+    this._edgeGroupsCache = { rooms: floor.rooms, walls: floor.walls, ext, int, groups };
+    return groups;
+  }
+  private _edgeGroupsCache: { rooms: Floor["rooms"]; walls: Floor["walls"]; ext: number; int: number; groups: WallSource[][] } | null = null;
+
+  /** The room edges sharing the wall of one part of a room edge (all parts when `part` is left out), itself included. */
+  private edgeSources(room: Room, edge: number, part?: number): WallSource[] {
+    const t0 = part === undefined ? undefined : this.edgeParts(room, edge)[part];
+    const own = (s: WallSource) => s.room_id === room.id && s.edge === edge && (t0 === undefined || Math.abs(s.t0 - t0) < 1e-6);
+    const out = this.edgeGroups().filter((g) => g.some(own)).flat();
+    return out.some(own) ? out : [...out, { room_id: room.id, edge, t0: t0 ?? 0, t1: 0 }];
+  }
+
+  /** The height set on the part of a room edge that starts at `t0` (a split edge may hold one per part). */
+  private sourceHeight(s: WallSource): number | null {
+    const r = this.floor?.rooms.find((x) => x.id === s.room_id);
+    const entry = r?.wall_heights?.[s.edge] ?? null;
+    if (!Array.isArray(entry)) return entry;
+    const k = this.edgeParts(r!, s.edge).findIndex((t) => Math.abs(t - s.t0) < 1e-6);
+    return entry[Math.max(0, k)] ?? null;
   }
 
   /** A sloping wall on a room edge: its heights at the edge's start and end corner, or null for a plain wall (D569). */
@@ -6474,36 +6672,35 @@ export class Fp3dEditor extends LitElement {
     });
   }
 
-  /** Set a wall height on a room edge (and on the rooms sharing it), or on one part of a split edge only. */
+  /**
+   * Set a wall height on a room edge, or on one part of a split edge only – and on the rooms sharing that wall, so a
+   * wall another room left out ("no wall") comes back from either room (#1151).
+   */
   private setEdgeHeight(room: Room, edge: number, height: number | null, part?: number): void {
     const floor = this.floor;
     if (!floor || !this.isAdmin) return;
-    if (part !== undefined) {
-      const n = this.edgeParts(room, edge).length;
-      this.change((_, f) => {
-        const r = f.rooms.find((x) => x.id === room.id);
-        if (!r) return;
-        const list = (r.wall_heights ?? []).slice(0, r.points.length);
-        while (list.length < r.points.length) list.push(null);
-        const cur = list[edge];
-        const parts: (number | null)[] = Array.isArray(cur) ? [...cur] : new Array<number | null>(n).fill(typeof cur === "number" ? cur : null);
-        while (parts.length < n) parts.push(null);
-        parts[part] = height;
-        list[edge] = parts.every((h) => h === parts[0]) ? parts[0] : parts;
-        r.wall_heights = list.every((h) => h === null) ? undefined : list;
-      });
-      return;
-    }
-    const walls = generateWalls(floor.rooms, { exterior: this._doc.settings.wall_exterior, interior: this._doc.settings.wall_interior }, floor.walls ?? []).walls;
-    const sources = walls.filter((w) => w.sources.some((s) => s.room_id === room.id && s.edge === edge)).flatMap((w) => w.sources);
-    if (!sources.some((s) => s.room_id === room.id && s.edge === edge)) sources.push({ room_id: room.id, edge, t0: 0, t1: 0 });
+    const sources = this.edgeSources(room, edge, part);
+    // each source's part index on its own room edge, worked out before the change
+    const targets = sources.map((s) => {
+      const r = floor.rooms.find((x) => x.id === s.room_id);
+      const starts = r ? this.edgeParts(r, s.edge) : [0];
+      const whole = part === undefined && s.room_id === room.id && s.edge === edge;
+      return { s, n: starts.length, k: whole ? -1 : Math.max(0, starts.findIndex((t) => Math.abs(t - s.t0) < 1e-6)) };
+    });
     this.change((_, f) => {
-      for (const s of sources) {
+      for (const { s, n, k } of targets) {
         const r = f.rooms.find((x) => x.id === s.room_id);
         if (!r) continue;
         const list = (r.wall_heights ?? []).slice(0, r.points.length);
         while (list.length < r.points.length) list.push(null);
-        list[s.edge] = height;
+        if (n <= 1 || k < 0) list[s.edge] = height;
+        else {
+          const cur = list[s.edge];
+          const parts: (number | null)[] = Array.isArray(cur) ? [...cur] : new Array<number | null>(n).fill(typeof cur === "number" ? cur : null);
+          while (parts.length < n) parts.push(null);
+          parts[k] = height;
+          list[s.edge] = parts.every((h) => h === parts[0]) ? parts[0] : parts;
+        }
         r.wall_heights = list.every((h) => h === null) ? undefined : list;
       }
     });
@@ -6674,7 +6871,7 @@ export class Fp3dEditor extends LitElement {
         ${this.isAdmin && room.wall_color ? html`<button class="fp3d-btn" title=${this.t("color_reset")} @click=${() => setAllColours(null)}>↺</button>` : nothing}
       </div>
       <div class="fp3d-swatches">
-        ${WALL_SWATCHES.map(([name, hex]) => html`<button class="fp3d-swatch" title=${name} style="background:${hex}" ?disabled=${!this.isAdmin} @click=${() => setAllColours(hex)}></button>`)}
+        ${WALL_SWATCHES.map(([de, en, hex]) => html`<button class="fp3d-swatch" title=${(this.hass?.language ?? "en").startsWith("de") ? de : en} style="background:${hex}" ?disabled=${!this.isAdmin} @click=${() => setAllColours(hex)}></button>`)}
       </div>
       <p class="fp3d-sub">${this.t("wall_colors_hint")}</p>
       ${room.points.flatMap((a, i) => {
@@ -6688,7 +6885,9 @@ export class Fp3dEditor extends LitElement {
         const starts = this.edgeParts(room, i);
         const parts = starts.length > 1 ? starts.map((_, k) => k) : [undefined];
         return parts.map((part) => {
-          const h = part === undefined ? (Array.isArray(entry) ? (entry[0] ?? null) : entry) : Array.isArray(entry) ? (entry[part] ?? null) : entry;
+          const own = part === undefined ? (Array.isArray(entry) ? (entry[0] ?? null) : entry) : Array.isArray(entry) ? (entry[part] ?? null) : entry;
+          // the room on the other side may have left this wall out: then it shows (and comes back) here too (#1151)
+          const h = own !== 0 && this.edgeSources(room, i, part).some((s) => this.sourceHeight(s) === 0) ? 0 : own;
           const partLen = part === undefined ? len : (starts[part + 1] ?? len) - starts[part];
           const set = (v: number | null) => this.setEdgeHeight(room, i, v, part);
           return html`<div
@@ -7474,6 +7673,7 @@ export class Fp3dEditor extends LitElement {
     for (const f of missing) this.wallPicsAsked.add(this.wallPicKey(frame, f));
     try {
       const mod = await load3d();
+      mod.setPlanItems("editor", this._doc.settings.items);
       for (const f of missing) {
         const pic = mod.furnitureFront({ type: f.type, w: f.w, d: f.d, h: f.h, variant: f.variant, lamp: LAMP_MODEL[f.type] ?? null }, this.wallTurn(frame, f), 180, this.packs ?? [], 3.2);
         this.wallPics.set(this.wallPicKey(frame, f), pic);
@@ -7782,7 +7982,7 @@ export class Fp3dEditor extends LitElement {
           },
         }
       : null);
-    return html`<div class="fp3d-wv-veil" @click=${(e: Event) => e.target === e.currentTarget && (this._wallView = null)}>
+    return html`<div class="fp3d-wv-veil" @click=${(e: Event) => onVeil(e) && (this._wallView = null)}>
       <div class="fp3d-wv" role="dialog" aria-label=${this.t("wall_view")} tabindex="0" @keydown=${key}>
         <div class="fp3d-wv-head">
           <button class="fp3d-btn" title=${`${this.t("wall_prev")}: ${wallName(leftEdge)}`} @click=${() => go(leftEdge)}>‹</button>
@@ -8031,7 +8231,7 @@ export class Fp3dEditor extends LitElement {
             </g>`;
           })}
           ${dims}
-          ${sel && selF && !many && admin && !selF.locked && items.some((i) => i.id === sel.id)
+          ${sel && selF && !many && admin && !selF.locked && !fixedSize(selF.type) && items.some((i) => i.id === sel.id)
             ? (() => {
                 const [x, w] = span(sel.s0, sel.s1);
                 const yt = Y(sel.y1);
@@ -8101,7 +8301,7 @@ export class Fp3dEditor extends LitElement {
                   this.moveOnWall(frame, sel.id, frame.rightward ? ds : -ds, null);
                 }, 0.01, 0)}
                 ${this.len(this.t("wall_view_depth"), Math.round(Math.max(0, sel.d) * 1000) / 1000, (val) => this.moveFromWall(frame, sel.id, val - sel.d), 0.01, 0)}
-                ${admin && !selF.locked && this.alongAxis(frame, selF)
+                ${admin && !selF.locked && !fixedSize(selF.type) && this.alongAxis(frame, selF)
                   ? this.len(this.t("width"), Math.round((sel.s1 - sel.s0) * 1000) / 1000, (val) => {
                       // typed: the left side (as seen) stays, the right one moves
                       const v = Math.max(0.05, val);
@@ -8109,7 +8309,7 @@ export class Fp3dEditor extends LitElement {
                       else this.resizeOnWall(frame, sel.id, sel.s1 - v, sel.s1, null, null);
                     }, 0.01, 0.05)
                   : nothing}
-                ${admin && !selF.locked ? this.len(this.t("height_m"), Math.round((sel.y1 - sel.y0) * 1000) / 1000, (val) => this.resizeOnWall(frame, sel.id, null, null, null, sel.y0 + Math.max(0.03, val)), 0.01, 0.03) : nothing}
+                ${admin && !selF.locked && !fixedSize(selF.type) ? this.len(this.t("height_m"), Math.round((sel.y1 - sel.y0) * 1000) / 1000, (val) => this.resizeOnWall(frame, sel.id, null, null, null, sel.y0 + Math.max(0.03, val)), 0.01, 0.03) : nothing}
                 ${lift ? this.len(this.t("mount_height"), Math.round(sel.y0 * 1000) / 1000, (val) => this.moveOnWall(frame, sel.id, 0, val), 0.01, 0) : html`<span class="fp3d-muted">${this.t("wall_view_floor")}</span>`}
                 ${admin && !selF.locked
                   ? html`<span class="fp3d-wv-turn">
@@ -9834,7 +10034,7 @@ export class Fp3dEditor extends LitElement {
     });
     const [done, all] = this.partStatus(a, card.part);
     const at = where();
-    return html`<div class="fp3d-wv-veil fp3d-pc-veil" @click=${(e: Event) => e.target === e.currentTarget && close()}>
+    return html`<div class="fp3d-wv-veil fp3d-pc-veil" @click=${(e: Event) => onVeil(e) && close()}>
       <div class="fp3d-pc" role="dialog" tabindex="0" @keydown=${(e: KeyboardEvent) => e.key === "Escape" && close()}>
         <div class="fp3d-wv-head">
           ${joint && admin
@@ -10381,12 +10581,111 @@ export class Fp3dEditor extends LitElement {
       callService: (domain, service, data) => hass.callService(domain, service, data),
       newId: (prefix) => uid(prefix),
       refresh: () => {
-        // a module changed its own state (a demo started): its fields are made anew
+        // a module changed its own state (a demo started, another kitchen picked in its workshop): its fields and
+        // pages are made anew
         this._moduleFieldMemo = null;
+        this._pagesMemo = null;
         this.requestUpdate();
       },
       plan: pipePlanner,
+      pickSpot: async () => {
+        const floor = this.floor;
+        if (!floor) return null;
+        const [x, z] = this.room ? centroid(this.room.points) : this.toWorld(this._size.w / 2, this._size.h / 2);
+        return { floorId: floor.id, x: round(x), z: round(z) };
+      },
+      select: (id) => {
+        const floor = this._doc.floors.find((f) => f.furniture.some((m) => m.id === id));
+        const m = floor?.furniture.find((x) => x.id === id);
+        if (!floor || !m) return;
+        this._settingsDialog = null;
+        this._floorId = floor.id;
+        this.selectItem("furniture", id);
+        this.showPoint(m.x, m.z);
+      },
+      openPage: (id) => this.pickTopic(`page:${id}`),
     };
+  }
+
+  /** The modules' pages, made once per plan, language and devices (a page builds its 3D item, not on every state). */
+  private _pagesMemo: { doc: unknown; entities: unknown; lang: string; pages: ModulePage[] } | null = null;
+  private modulePages(): ModulePage[] {
+    const hass = this.hass;
+    if (!hass) return [];
+    const m = this._pagesMemo;
+    if (m && m.doc === this._doc && m.entities === hass.entities && m.lang === hass.language) return m.pages;
+    const pages = modulePages(this.editorHost());
+    this._pagesMemo = { doc: this._doc, entities: hass.entities, lang: hass.language, pages };
+    return pages;
+  }
+
+  /** The house the 3D view of a module's page shows: the page's item alone on a floor without walls, in this plan's look (no surroundings). */
+  private _pageStage: { item: PackItem; b: Building } | null = null;
+  private pageStage(item: PackItem): Building {
+    if (this._pageStage?.item === item) return this._pageStage.b;
+    const [w, d, h] = item.size;
+    // the floor reaches out as far as the item is high: the view frames the floor, so a tall stair shows whole
+    const hx = Math.max(w / 2 + 1, h * 0.7);
+    const hz = Math.max(d / 2 + 1, h * 0.7);
+    const floor = newFloor("page", "", 0);
+    floor.rooms = [{ id: "page", name: "", area_id: null, points: [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]], wall_heights: [0, 0, 0, 0] } as Room];
+    floor.furniture = [{ id: "page", type: `pack:plan:${item.id}`, x: 0, z: 0, rotation: 0, w, d, h: item.size[2], variant: null }];
+    const b: Building = { ...this._doc, floors: [floor], settings: { ...this._doc.settings, items: { [item.id]: item }, roof: { ...this._doc.settings.roof, type: "none", sections: [] }, surroundings: null, terrain: null, start_view: null, pets: null, winter: null } };
+    this._pageStage = { item, b };
+    return b;
+  }
+
+  /** A 3D view that only shows (the style studio's, a module page's): no walking, no effects, no panels. */
+  private previewView(building: Building, floorId: string | null, theme: string | null) {
+    return html`<fp3d-view3d
+      .walkable=${false}
+      .viewKind=${"preview"}
+      .hass=${this.hass}
+      .building=${building}
+      .floorId=${floorId}
+      .roomId=${null}
+      .wallMode=${"auto"}
+      .explode=${false}
+      .markerMode=${"none"}
+      .heatMode=${"none"}
+      .theme=${theme}
+      .packs=${this.packs}
+      .showEnergy=${false}
+      .holograms=${false}
+      .flows=${false}
+      .weather=${false}
+      .petsOn=${false}
+      .ghostOn=${false}
+      .sunFx=${false}
+      .quality=${"auto"}
+      .floorThumbs=${false}
+      .roomLabels=${false}
+      .floorStack=${"single"}
+      .panelOpen=${false}
+      .alerts=${false}
+      .scenes=${false}
+      .central=${false}
+    ></fp3d-view3d>`;
+  }
+
+  /** A module's page in the settings: its fields, and its item in 3D beside them (to turn while the fields change it). */
+  private renderModulePage(id: string) {
+    const page = this.modulePages().find((p) => p.id === id);
+    // (a module still loading, or one taken away: an empty page until it is there)
+    if (!page) return nothing;
+    return html`<div class="fp3d-style-studio fp3d-workshop">
+      ${page.preview
+        ? html`<div class="fp3d-style-preview">
+            ${this.previewView(this.pageStage(page.preview), "page", this._style3d)}
+            <div class="fp3d-3d-walls">
+              <select class="fp3d-style3d" title=${this.t("style")} aria-label=${this.t("style")} @change=${(e: Event) => this.setStyle3d((e.target as HTMLSelectElement).value)}>
+                ${styleOptions((k) => this.t(k), this._style3d, { auto: true, house: true })}
+              </select>
+            </div>
+          </div>`
+        : nothing}
+      <div class="fp3d-form">${this.renderFields(page.fields, false)}</div>
+    </div>`;
   }
 
   /**
@@ -10423,6 +10722,23 @@ export class Fp3dEditor extends LitElement {
     return this.renderFields(this.memoFields(f, () => moduleFurnitureFields(this.editorHost(), f)));
   }
 
+  /** The ref callback of a module's own content (see renderFields): the same one for the same field. */
+  private _mountRefs = new WeakMap<object, (el: Element | undefined) => void>();
+  private mountRef(f: Extract<ModuleField, { kind: "custom" }>): (el: Element | undefined) => void {
+    let cb = this._mountRefs.get(f);
+    if (!cb) {
+      cb = (el) => {
+        try {
+          f.mount(el as HTMLElement | undefined);
+        } catch (err) {
+          console.warn("NeonPlan 3D: a module's content failed", err);
+        }
+      };
+      this._mountRefs.set(f, cb);
+    }
+    return cb;
+  }
+
   /** A module's fields, drawn like the editor's own. */
   private renderFields(fields: ModuleField[], wrap = true) {
     if (!fields.length) return nothing;
@@ -10444,6 +10760,10 @@ export class Fp3dEditor extends LitElement {
           >`;
         case "check":
           return html`<label class="fp3d-check fp3d-wide"><input type="checkbox" .checked=${f.value} ?disabled=${!admin} @change=${(e: Event) => f.set((e.target as HTMLInputElement).checked)} /> ${f.label}</label>`;
+        case "input":
+          return html`<label class="fp3d-field fp3d-wide"
+            >${f.label}<input .value=${f.value} placeholder=${f.placeholder ?? ""} ?disabled=${!admin} @change=${(e: Event) => f.set((e.target as HTMLInputElement).value.trim())}
+          /></label>`;
         case "number":
           // a plain number next to the entity pickers (a fixed flow rate, #987); cleared = none
           return html`<label class="fp3d-field fp3d-wide"
@@ -10468,6 +10788,10 @@ export class Fp3dEditor extends LitElement {
           return html`<button class="fp3d-btn ${f.primary ? "fp3d-primary" : ""} fp3d-wide" ?disabled=${!admin} title=${f.title ?? ""} @click=${() => f.onTap()}>${f.label}</button>`;
         case "lines":
           return linesField(f.value, !admin, { label: f.label, placeholder: f.placeholder ?? this.t("lines_new"), add: this.t("lines_add"), remove: this.t("delete") }, (v) => f.set(v), true);
+        case "custom":
+          // the module's own content: one ref callback per field object, so it is mounted again only when the module
+          // made its fields anew (not on every state change of Home Assistant)
+          return html`<div class="fp3d-wide fp3d-mod-custom" data-key=${f.key} ${ref(this.mountRef(f))}></div>`;
         case "images":
           for (const id of f.value) this.wantImage(id);
           return html`<div class="fp3d-field fp3d-wide">
@@ -10570,7 +10894,7 @@ export class Fp3dEditor extends LitElement {
         </g>
         ${big ? svg`<text x=${cx} y=${cy + 4}>${furnitureName(this.hass, f.type)}</text>` : nothing}
       </g>
-      ${sel && this.isAdmin && !f.locked
+      ${sel && this.isAdmin && !f.locked && !fixedSize(f.type)
         ? ([[-1, -1], [1, -1], [1, 1], [-1, 1]] as const).map(([sx, sz]) => {
             // on a small item the handles would cover all of it (#908): they move out from the corners, so the
             // item itself can still be grabbed and moved
@@ -10665,8 +10989,9 @@ export class Fp3dEditor extends LitElement {
       const p1 = pointOnRoomEdge(room, edge, o.offset + o.width / 2);
       const ux = (p1[0] - p0[0]) / (o.width || 1);
       const uz = (p1[1] - p0[1]) / (o.width || 1);
-      // normal into the room (room outlines may run either way round)
-      const sgn = signedArea(room.points) >= 0 ? 1 : -1;
+      // normal into the room (room outlines may run either way round); in a free wall along the house's outside the
+      // room side is the side with the rooms, as in 3D (#1225)
+      const sgn = (signedArea(room.points) >= 0 ? 1 : -1) * (freeOpeningTurned(o, floor.rooms, floor.walls ?? [], this._doc.settings.wall_interior) ? -1 : 1);
       const n: Vec2 = [-uz * sgn, ux * sgn];
       // gap across the whole wall thickness
       let across: [number, number] = [0.06, 0.06];
@@ -11151,7 +11476,7 @@ export class Fp3dEditor extends LitElement {
                       <input type="number" step="0.05" .value=${String(this._shiftZ)} @change=${(e: Event) => (this._shiftZ = Number((e.target as HTMLInputElement).value) || 0)}
                     /></label>
                     <button class="fp3d-btn" ?disabled=${!this._shiftX && !this._shiftZ} @click=${() => this.shiftFloor(this._shiftX, this._shiftZ)}>${this.t("floor_shift_apply")}</button>
-                    <button class="fp3d-btn" title=${this.t("floor_turn_hint")} @click=${() => this.turnFloor()}>${this.t("floor_turn")}</button>
+                    <button class="fp3d-btn" title=${this.t("floor_turn_hint")} @click=${() => void this.turnFloor()}>${this.t("floor_turn")}</button>
                     <button class="fp3d-btn" title=${this.t("floor_start_view_hint")} @click=${() => this.rememberFloorView()}>${this.t("floor_start_view")}</button>
                     ${floor.start_view ? html`<button class="fp3d-btn" title=${this.t("floor_start_view_reset")} @click=${() => this.updateFloor({ start_view: null })}>↺</button>` : nothing}
                     <label class="fp3d-check fp3d-wide" title=${this.t("floor_shift_all_hint")}
@@ -11857,6 +12182,80 @@ export class Fp3dEditor extends LitElement {
     </div>`;
   }
 
+  /**
+   * 🎨 Finish: own colours for wood, fabric and fronts (homely styles), as swatches for the roles the item is built
+   * from; "for all the same" gives every item of this kind in the plan the same finish.
+   */
+  private renderFinish(f: Furniture) {
+    // a colour the item has keeps its row, so it can be taken back (a lamp's glow no longer offers fronts, #1175)
+    const offered = finishRolesOf(f.type, packItem(f.type) ?? null);
+    const roles = FINISH_ROLES.filter((r) => offered.includes(r) || finishHex(f, r));
+    if (!roles.length) return nothing;
+    const admin = this.isAdmin;
+    const lang = this.hass?.language;
+    const set = (role: FinishRole, hex: string | null) => {
+      const next = { ...(f.finish ?? {}), [role]: hex };
+      for (const k of FINISH_ROLES) if (!next[k]) delete next[k];
+      this.updateFurniture({ finish: Object.keys(next).length ? next : null });
+    };
+    const all = () =>
+      this.change((d) => {
+        for (const fl of d.floors) for (const m of fl.furniture) if (m.type === f.type) m.finish = f.finish ? { ...f.finish } : null;
+      });
+    const same = this._doc.floors.reduce((n, fl) => n + fl.furniture.filter((m) => m.type === f.type).length, 0);
+    return html`<details class="fp3d-finish" ?open=${!!f.finish}>
+      <summary>🎨 ${fitText(lang, "finish_title")}</summary>
+      <p class="fp3d-sub">${fitText(lang, "finish_hint")}</p>
+      ${roles.map((role) => {
+        const cur = finishHex(f, role);
+        return html`<div class="fp3d-finish-row">
+          <span class="fp3d-finish-label">${fitText(lang, `finish_${role}` as HintKey)}</span>
+          <button class="fp3d-swatch fp3d-swatch-own ${cur ? "" : "on"}" title=${fitText(lang, "finish_own")} aria-label=${fitText(lang, "finish_own")} ?disabled=${!admin} @click=${() => set(role, null)}></button>
+          ${FINISH_SWATCHES[role].map(
+            (sw) => html`<button class="fp3d-swatch ${cur?.toLowerCase() === sw.hex ? "on" : ""}" style="background:${sw.hex}" title=${sw.hex} aria-label=${sw.id} ?disabled=${!admin} @click=${() => set(role, sw.hex)}></button>`,
+          )}
+          <input class="fp3d-swatch-pick" type="color" .value=${cur ?? FINISH_SWATCHES[role][0].hex} ?disabled=${!admin} title="#" @change=${(e: Event) => set(role, (e.target as HTMLInputElement).value)} />
+        </div>`;
+      })}
+      ${same > 1 && admin ? html`<button class="fp3d-btn" @click=${all}>${fitText(lang, "finish_all")} (${same})</button>` : nothing}
+    </details>`;
+  }
+
+  /** Entity filters per slot (kept, so the options list is built once per slot kind). */
+  private slotFilters = new Map<string, (id: string) => boolean>();
+
+  /**
+   * ⚡ Live parts (3.4): an entity for each slot of a pack item whose parts move or light with Home Assistant
+   * (a door with its contact, a tank with its level, a status light with its sensor).
+   */
+  private renderLiveSlots(f: Furniture) {
+    const item = packItem(f.type);
+    if (!item || !hasLiveParts(item)) return nothing;
+    const lang = this.hass?.language ?? "en";
+    const ids = [...new Set(item.parts.flatMap((p) => (p.bind ? [p.bind.slot] : [])))];
+    const slots: PackSlot[] = item.slots?.length ? item.slots : ids.map((id) => ({ id, name: { en: id } as Record<string, string> }));
+    return html`<details class="fp3d-finish" open>
+      <summary>⚡ ${fitText(lang, "live_title")}</summary>
+      <p class="fp3d-sub">${fitText(lang, "live_hint")}${slots.length <= 1 ? ` ${fitText(lang, "live_own")}` : ""}</p>
+      ${slots.map((slot) => {
+        const doms = slot.domains?.length ? slot.domains : null;
+        const fkey = doms ? doms.join(",") : "*";
+        let filter = this.slotFilters.get(fkey);
+        if (!filter) {
+          filter = doms ? (id: string) => doms.includes(id.split(".")[0]) : () => true;
+          this.slotFilters.set(fkey, filter);
+        }
+        const label = slot.name[lang.split("-")[0]] ?? slot.name.en ?? Object.values(slot.name)[0] ?? slot.id;
+        return this.entitySelect(label, f.binds?.[slot.id] ?? null, undefined, this.entityOptions(filter), (v) => {
+          const next = { ...(f.binds ?? {}) };
+          if (v && v !== "none") next[slot.id] = v;
+          else delete next[slot.id];
+          this.updateFurniture({ binds: Object.keys(next).length ? next : null });
+        });
+      })}
+    </details>`;
+  }
+
   private renderFurnitureForm(f: Furniture) {
     if (this.selection().length > 1) return this.renderBlockForm();
     const admin = this.isAdmin;
@@ -11903,9 +12302,11 @@ export class Fp3dEditor extends LitElement {
           </select></label
         >
         ${this.len(this.t("x"), f.x, (v) => this.updateFurniture({ x: v }))} ${this.len(this.t("z"), f.z, (v) => this.updateFurniture({ z: v }))}
-        ${this.len(this.t(f.type === "led_strip" ? "strip_length" : "width"), f.w, (v) => this.updateFurniture({ w: Math.max(0.01, v) }), 0.01, 0.01)}
-        ${this.len(this.t("depth"), f.d, (v) => this.updateFurniture({ d: Math.max(0.01, v) }), 0.01, 0.01)}
-        ${this.len(this.t(f.type === "led_strip" ? "strip_thickness" : "height_m"), f.h, (v) => this.updateFurniture({ h: Math.max(0.005, v) }), 0.01, 0)}
+        ${fixedSize(f.type)
+          ? nothing
+          : html`${this.len(this.t(f.type === "led_strip" ? "strip_length" : "width"), f.w, (v) => this.updateFurniture({ w: Math.max(0.01, v) }), 0.01, 0.01)}
+              ${this.len(this.t("depth"), f.d, (v) => this.updateFurniture({ d: Math.max(0.01, v) }), 0.01, 0.01)}
+              ${this.len(this.t(f.type === "led_strip" ? "strip_thickness" : "height_m"), f.h, (v) => this.updateFurniture({ h: Math.max(0.005, v) }), 0.01, 0)}`}
         ${this.num(this.t("rotation"), f.rotation, (v) => this.updateFurniture({ rotation: ((v % 360) + 360) % 360 }), 1)}
         ${isLamp(f.type)
           ? nothing
@@ -11927,6 +12328,7 @@ export class Fp3dEditor extends LitElement {
               ${f.mount_y != null ? html`<button class="fp3d-btn fp3d-field-btn" ?disabled=${!admin} @click=${() => this.updateFurniture({ mount_y: null })}>${this.t("height_auto")}</button>` : nothing}`
           : nothing}
       </div>
+      ${this.renderFinish(f)} ${this.renderLiveSlots(f)}
       ${f.type === "stairs" ? html`<p class="fp3d-sub">${this.t("stairs_hint")}</p>` : nothing}
       ${f.type === "stairs_u" ? html`<p class="fp3d-sub">${this.t("stairs_u_hint")}</p>` : nothing}
       ${f.type === "stairwell"
@@ -12315,6 +12717,8 @@ export class Fp3dEditor extends LitElement {
     const bells = hass ? doorbellEntities(hass) : [];
     const bell = hass ? (d.doorbell_entity ?? bells[0] ?? null) : null;
     const autoCam = hass && bell ? doorbellCamera(hass, bell, placed) : null;
+    // the camera lists offer placed cameras only (the view flies to where one hangs): say so while there is none (#1395)
+    const noCam = placed.some((id) => id.startsWith("camera.")) ? nothing : html`<p class="fp3d-sub fp3d-wide">${this.t("director_no_camera")}</p>`;
     const check = (label: I18nKey, on: boolean, change: (on: boolean) => void, disabled = !pro) =>
       html`<label class="fp3d-check fp3d-wide"
         ><input type="checkbox" .checked=${on} ?disabled=${disabled} @change=${(e: Event) => change((e.target as HTMLInputElement).checked)} /> ${this.t(label)}</label
@@ -12338,6 +12742,7 @@ export class Fp3dEditor extends LitElement {
             ${this.entitySelect(this.t("director_doorbell_camera"), d.doorbell_camera ?? null, autoCam, this.entityOptions((id) => id.startsWith("camera.") && placed.includes(id)), (v) =>
               set({ doorbell_camera: v === "none" ? null : v }),
             )}
+            ${noCam}
             ${!bells.length && !d.doorbell_entity ? html`<p class="fp3d-sub fp3d-wide">${this.t("director_no_doorbell")}</p>` : nothing}`
           : nothing}
         <label class="fp3d-field fp3d-wide"
@@ -12346,6 +12751,7 @@ export class Fp3dEditor extends LitElement {
             ${(["off", "person", "all"] as const).map((m) => html`<option value=${m} ?selected=${(d.motion ?? "off") === m}>${this.t(`director_motion_${m}`)}</option>`)}
           </select></label
         >
+        ${(d.motion ?? "off") !== "off" && !d.doorbell ? noCam : nothing}
         ${check("director_appliances", !!d.appliances, (on) => set({ appliances: on }))}
         ${check("director_alerts", !!d.alerts, (on) => set({ alerts: on }))}
         ${this.renderDirectorTriggers(d, placed)}
@@ -12574,7 +12980,19 @@ export class Fp3dEditor extends LitElement {
         >${this.t("sign_color")}
         <input type="color" .value=${f.sign_color ?? SIGN_DEFAULT} ?disabled=${!admin} @change=${(e: Event) => this.updateFurniture({ sign_color: (e.target as HTMLInputElement).value })}
       /></label>
-      <p class="fp3d-sub fp3d-wide">${this.t("sign_hint")}</p>
+      <label class="fp3d-field fp3d-wide"
+        >${this.t("sign_entity")}
+        <fp3d-entity-picker
+          .options=${this.entityOptions(() => true)}
+          .value=${f.sign_entity ?? ""}
+          .placeholder=${this.t("entity_search")}
+          ?disabled=${!admin}
+          @change=${(e: CustomEvent<{ value: string }>) => {
+            e.stopPropagation();
+            this.updateFurniture({ sign_entity: e.detail.value || null });
+          }}
+        ></fp3d-entity-picker></label>
+      <p class="fp3d-sub fp3d-wide">${this.t("sign_hint")} ${this.t("sign_entity_hint")}</p>
     </div>`;
   }
 
@@ -12895,7 +13313,6 @@ export class Fp3dEditor extends LitElement {
   }
 
   private renderFurnitureLinks(f: Furniture) {
-    const ALARM_CLASSES = new Set(["smoke", "gas", "carbon_monoxide", "heat", "moisture", "safety", "sound", "problem"]);
     if (!this.hass) return nothing;
     const hass = this.hass;
     // what "automatic" would choose: resolve with this item's own links cleared
@@ -12909,41 +13326,16 @@ export class Fp3dEditor extends LitElement {
     // "Device", with media players, switches and status sensors to choose from
     const tvLike = media && (!isPackType(f.type) || packDisplay(f.type));
     const lamp = isLamp(f.type);
-    const entities = this.entityOptions((id) =>
-      lamp
-        ? // a lamp can follow a light or a plain switch (e.g. a relay that switches the ceiling light)
-          /^(light|switch|input_boolean)\./.test(id)
-        : tvLike
-          ? // a media player, or the smart plug an older TV is switched with; a roll-down screen also its motor's cover (#511)
-            /^(media_player|switch|input_boolean|light)\./.test(id) || (packMotion(f.type) === "screen" && id.startsWith("cover."))
-          : f.type === "awning"
-            ? id.startsWith("cover.")
-            : packMotion(f.type) === "curtain"
-            ? // a motorised curtain: its motor's cover (or a switch that drives it, #511)
-              /^(cover|switch|input_boolean)\./.test(id)
-            : f.type === "radiator" || f.type === "ac_unit"
-            ? id.startsWith("climate.")
-            : isRobotVacuum(f.type)
-              ? id.startsWith("vacuum.")
-              : // or a status sensor (a 3D printer's print status: running, idle, finish …)
-                // (a robot vacuum from a pack, e.g. the one with its dock, follows its vacuum entity; a motorised
-                // curtain its cover, #286)
-                /^(switch|media_player|fan|input_boolean|climate|vacuum|cover)\./.test(id) ||
-                // a pack's heat pump indoor unit, boiler or buffer tank: its water_heater entity (#645)
-                (isPackHeater(f.type) && id.startsWith("water_heater.")) ||
-                // a pack's sensor model (motion, presence, contact, leak …): any sensor, with or without a class (#810)
-                (isPackSensor(f.type) && /^(binary_sensor|sensor)\./.test(id)) ||
-                isStatusSensor(hass.states[id]) ||
-                // alarms that report as binary sensors (binary_sensor.…_smoke, #490); a smoke detector takes any
-                (id.startsWith("binary_sensor.") && (f.type.endsWith("smoke_detector") || ALARM_CLASSES.has(String(hass.states[id]?.attributes.device_class ?? "")))),
-    );
+    // a camera model from a pack also takes a camera: it then becomes that camera's look (#1395)
+    const cameraModel = isCameraModel(f);
+    const entities = this.entityOptions(furnitureEntityFilter(hass, f));
     const power = this.entityOptions((id) => this.isPowerSensor(id));
     const doorSensors = f.type === "fridge_smart" ? this.entityOptions((id) => id.startsWith("binary_sensor.")) : [];
     return html`<div class="fp3d-form fp3d-links">
         ${f.type === "grid_point"
           ? html`<p class="fp3d-sub fp3d-wide">${this.t("grid_point_hint")}</p>`
           : this.entitySelect(this.t(lamp ? "furn_entity_light" : packMotion(f.type) ? "motor_cover" : tvLike ? "furn_entity_tv" : f.type === "awning" ? "awning_cover" : f.type === "radiator" || f.type === "ac_unit" ? "furn_entity_climate" : isRobotVacuum(f.type) ? "furn_entity_vacuum" : "furn_entity"), f.entity ?? null, autoPick("entity"), entities, (v) =>
-              this.updateFurniture({ entity: v }),
+              cameraModel && v?.startsWith("camera.") ? this.furnitureToCameraLook(f, v) : this.updateFurniture({ entity: v }),
             )}
         ${f.type === "lamp_fan" || (lamp && packSpinAxis(packItem(f.type)))
           ? html`${this.entitySelect(this.t("fan_entity"), f.fan ?? null, undefined, this.entityOptions((id) => id.startsWith("fan.")), (v) => this.updateFurniture({ fan: v && v !== "none" ? v : null }))}
@@ -13007,6 +13399,7 @@ export class Fp3dEditor extends LitElement {
               power,
               (v) => this.updateFurniture({ power: v }),
             )}
+        ${f.type === "inverter" ? html`<p class="fp3d-sub fp3d-wide">${this.t("inverter_power_hint")}</p>` : nothing}
         ${!lamp && f.power && f.power !== "none" && !(ENERGY_DEVICES as readonly string[]).includes(f.type)
           ? html`<label class="fp3d-field" title=${this.t("furn_run_w_hint")}
               >${this.t("furn_run_w")}
@@ -13390,14 +13783,49 @@ export class Fp3dEditor extends LitElement {
   }
 
   private libIndex: { key: string; entries: LibraryEntry[] } | null = null;
+  /** The shop's furniture previews (asked once when the library is first shown; null until then or without the shop). */
+  private libPreviews: Previews | null = null;
+  private libPreviewsAsked = false;
+
+  private askPreviews(): void {
+    if (this.libPreviewsAsked || !this.hass || !this.isAdmin) return;
+    this.libPreviewsAsked = true;
+    getPreviews(this.hass)
+      .then((p) => {
+        if (!p.items.length) return;
+        this.libPreviews = p;
+        this.libIndex = null;
+        this.requestUpdate();
+      })
+      .catch(() => {
+        // an older integration or no shop: the library stays as it is
+      });
+  }
+
+  /** The shop's bundle for the locked cards (name, price, page in the viewer's language). */
+  private libBundle(lang: string): { name: string; price: string; url: string } | null {
+    const b = this.libPreviews?.bundle;
+    if (!b) return null;
+    const name = shopText(b.name, lang);
+    const price = shopText(b.price, lang);
+    const url = shopText(b.url, lang);
+    return name && price && url ? { name, price, url } : null;
+  }
 
   /** The library's index, built once per language and pack state. */
   private libraryEntries(lang: string): LibraryEntry[] {
     // the smart fridge is exclusive: an installed pack with the feature "fridge_smart", or Haushalt Pro, offers it
     const extra = hasFeature("fridge_smart") || hasFeature("household") ? ["fridge_smart"] : [];
-    const key = `${lang}|${libPacksVersion()}|${this.packs?.length ?? 0}|${extra.length}`;
+    // a module's entries come first in their section; a tap on one runs the module
+    const mods = this.hass ? moduleLibraryEntries(this.editorHost()) : [];
+    const key = `${lang}|${libPacksVersion()}|${this.packs?.length ?? 0}|${extra.length}|${this.libPreviews?.items.length ?? 0}|${mods.map((m) => m.label + m.picture)}`;
     if (this.libIndex?.key === key) return this.libIndex.entries;
-    const entries = buildIndex({
+    const own = mods.map((m): LibraryEntry => {
+      // (the picture in the key: a piece built in a module's workshop gets a new picture with every change)
+      const type = `module:${m.kind}:${m.label}:${m.picture}`;
+      return { type, key: type, label: m.label, search: `${m.label} ${m.note ?? ""} ${this.t(`lib_kind_${m.kind}` as I18nKey)}`, kind: m.kind as LibraryEntry["kind"], rooms: [], electric: false, light: false, outdoor: false, size: furnitureSize(m.picture), pack: null, packLabel: m.note ?? null, packRelease: 0, family: null, variant: null, pic: m.picture, run: m.onTap };
+    });
+    const entries = own.concat(buildIndex({
       packs: this.packs ?? [],
       basics: basicTypes(extra),
       language: lang,
@@ -13405,7 +13833,8 @@ export class Fp3dEditor extends LitElement {
       basicNameEn: (t) => translate(EN_HASS, `furn_${t}` as I18nKey),
       kindName: (k) => this.t(`lib_kind_${k}` as I18nKey),
       size: furnitureSize,
-    });
+      previews: this.libPreviews,
+    }));
     this.libIndex = { key, entries };
     return entries;
   }
@@ -13414,12 +13843,15 @@ export class Fp3dEditor extends LitElement {
   private libraryThumb = async (entry: LibraryEntry): Promise<string | null> => {
     const mod = await load3d();
     const [w, d, h] = entry.size;
-    return mod.furniturePreview({ type: entry.type, w, d, h, variant: null, lamp: LAMP_MODEL[entry.type] ?? null }, 96, this.packs ?? []);
+    // a piece the plan carries itself (built in a module's workshop) is drawn from the plan
+    mod.setPlanItems("editor", this._doc.settings.items);
+    return mod.furniturePreview({ type: entry.pic ?? entry.type, w, d, h, variant: null, lamp: LAMP_MODEL[entry.type] ?? null }, 96, this.packs ?? []);
   };
 
   private renderFurnitureLibrary() {
     const room = this.room;
     const lang = this.hass?.language ?? "en";
+    this.askPreviews();
     return html`<section>
       <h3>${this.t("furniture_add")}</h3>
       <p class="fp3d-sub">${room ? this.t("furniture_into", { room: room.name }) : this.t("furniture_pick_room")}</p>
@@ -13430,6 +13862,7 @@ export class Fp3dEditor extends LitElement {
         .admin=${this.isAdmin}
         .t=${(k: string, v?: Record<string, string | number>) => this.t(k as I18nKey, v)}
         .thumb=${this.libraryThumb}
+        .bundle=${this.libBundle(lang)}
         @library-add=${(e: CustomEvent<{ type: string; mirror?: boolean }>) => this.addFurniture(e.detail.type, !!e.detail.mirror)}
         @library-preview=${(e: CustomEvent<{ type: string | null; element: HTMLElement | null }>) => {
           if (e.detail.type && e.detail.element) void this.showPreview(e.detail.type, e.detail.element);
@@ -13940,7 +14373,7 @@ export class Fp3dEditor extends LitElement {
     const d = this._diag;
     if (!this._diagView || !d || d === "error") return nothing;
     const on = d.enabled;
-    return html`<div class="fp3d-wv-veil" @click=${(e: Event) => e.target === e.currentTarget && (this._diagView = false)}>
+    return html`<div class="fp3d-wv-veil" @click=${(e: Event) => onVeil(e) && (this._diagView = false)}>
       <div class="fp3d-wv fp3d-diag" role="dialog" aria-label=${this.t("diag_view")}>
         <h4 class="fp3d-lib-head">${this.t("diag_view_head")}</h4>
         <pre class="fp3d-diag-json">${JSON.stringify(d.preview, null, 2)}</pre>
@@ -14040,7 +14473,9 @@ export class Fp3dEditor extends LitElement {
       // a lost connection comes as the whole result message ({ error: { code, message } }), e.g. when the backup is
       // larger than Home Assistant takes in one message
       const e = (err ?? {}) as { code?: string | number; message?: string; error?: { code?: string | number; message?: string } };
-      alert(this.t("backup_import_error", { error: String(e.message ?? e.error?.message ?? e.code ?? e.error?.code ?? err) }));
+      const text = String(e.message ?? e.error?.message ?? e.code ?? e.error?.code ?? err);
+      // the connection dropped: the file is not at fault
+      alert(/connection lost|not_connected|^3$/i.test(text) ? this.t("backup_connection_error") : this.t("backup_import_error", { error: text }));
     } finally {
       this._backupBusy = false;
     }
@@ -14161,35 +14596,7 @@ export class Fp3dEditor extends LitElement {
     };
     return html`<div class="fp3d-style-studio">
         <div class="fp3d-style-preview">
-          <fp3d-view3d
-            .walkable=${false}
-            .viewKind=${"preview"}
-            .hass=${this.hass}
-            .building=${this._doc}
-            .floorId=${this._floorId}
-            .roomId=${null}
-            .wallMode=${"auto"}
-            .explode=${false}
-            .markerMode=${"none"}
-            .heatMode=${"none"}
-            .theme=${sel}
-            .packs=${this.packs}
-            .showEnergy=${false}
-            .holograms=${false}
-            .flows=${false}
-            .weather=${false}
-            .petsOn=${false}
-            .ghostOn=${false}
-            .sunFx=${false}
-            .quality=${"auto"}
-            .floorThumbs=${false}
-            .roomLabels=${false}
-            .floorStack=${"single"}
-            .panelOpen=${false}
-            .alerts=${false}
-            .scenes=${false}
-            .central=${false}
-          ></fp3d-view3d>
+          ${this.previewView(this._doc, this._floorId, sel)}
         </div>
         ${groups
           .filter((g) => styles.some((x) => x.group === g))
@@ -14428,24 +14835,33 @@ export class Fp3dEditor extends LitElement {
       this.change((d) => {
         if (d.settings.surroundings) fn(d.settings.surroundings, d);
       });
+    // moved by hand: the own house is the one the plan now stands on (#1110)
+    const follow = (sur: NonNullable<typeof s>, d: Building) => {
+      const own = ownUnderPlan(sur, d);
+      if (own !== undefined) sur.own = own;
+    };
     const turn = (delta: number) =>
       edit((sur, d) => {
         const t = turnMap(sur, d.settings.north ?? 0, delta, mid);
         sur.x = t.x;
         sur.z = t.z;
         d.settings.north = t.north;
+        follow(sur, d);
       });
     // a step on the screen's axes: right/left and up/down in the plan
     const shift = (dx: number, dz: number) =>
-      edit((sur) => {
+      edit((sur, d) => {
         sur.x = Math.round((sur.x + dx) * 100) / 100;
         sur.z = Math.round((sur.z + dz) * 100) / 100;
+        follow(sur, d);
       });
     // the aligning lives in the map bundle (loaded once, then at hand)
     const realign = async () => {
       const osm = await loadOsm();
       edit((sur, d) => {
-        const own = sur.own ?? homeBuilding(sur);
+        // null: no house of the map under the plan (moved away from a wrong one by hand) – the home's location then
+        // goes to the plan's middle
+        const own = sur.own === undefined ? homeBuilding(sur) : sur.own;
         const place = osm.placeUnderPlan(sur, own, d);
         sur.own = own;
         sur.x = place.x;
@@ -14477,7 +14893,13 @@ export class Fp3dEditor extends LitElement {
             <label class="fp3d-check fp3d-wide"
               ><input type="checkbox" .checked=${s.flat === true} ?disabled=${!this.isAdmin} @change=${(e: Event) => edit((sur) => (sur.flat = (e.target as HTMLInputElement).checked))} />
               ${this.t("surround_flat")}</label
-            >`
+            >
+            <label class="fp3d-check fp3d-wide"
+              ><input type="checkbox" .checked=${s.roofs === true} ?disabled=${!this.isAdmin || s.flat === true} @change=${(e: Event) => edit((sur) => (sur.roofs = (e.target as HTMLInputElement).checked || undefined))} />
+              ${this.t("surround_roofs")}</label
+            >
+            ${this.len(this.t("surround_y"), s.y ?? 0, (v) => edit((sur) => (sur.y = Math.round(Math.max(-30, Math.min(30, v)) * 100) / 100 || undefined)), 0.05, -30)}
+            <p class="fp3d-sub fp3d-wide">${this.t("surround_y_hint")}</p>`
           : nothing}
       </div>
       <div class="fp3d-actions">
@@ -14559,8 +14981,7 @@ export class Fp3dEditor extends LitElement {
   /** The neighbourhood in the plan: the neighbours' houses and streets faint, the house's own one on the map dashed. */
   private renderSurroundPlan(floor: Floor) {
     const s = this._doc.settings.surroundings;
-    const gf = [...this._doc.floors].sort((p, q) => Math.abs(p.elevation) - Math.abs(q.elevation))[0];
-    if (!s?.on || floor.id !== gf?.id) return nothing;
+    if (!s?.on || !atGroundLevel(this._doc, floor)) return nothing;
     const north = this._doc.settings.north ?? 0;
     const hidden = hiddenBuildings(s, this._doc);
     const pts = (ring: Vec2[]) => ring.map((q) => this.toScreen(mapToPlan(s, north, q)).join(",")).join(" ");
@@ -14737,6 +15158,14 @@ export class Fp3dEditor extends LitElement {
           ><input type="checkbox" .checked=${s.sun_patches !== false} @change=${(ev: Event) => set({ sun_patches: (ev.target as HTMLInputElement).checked })} />
           ${this.t("sun_patches")}</label
         >
+        <label class="fp3d-check fp3d-wide" title=${this.t("sky_hint")}
+          ><input type="checkbox" .checked=${s.sky !== false} @change=${(ev: Event) => set({ sky: (ev.target as HTMLInputElement).checked })} />
+          ${this.t("sky")}</label
+        >
+        <label class="fp3d-check fp3d-wide" title=${this.t("flyin_hint")}
+          ><input type="checkbox" .checked=${!!s.flyin} @change=${(ev: Event) => set({ flyin: (ev.target as HTMLInputElement).checked || undefined })} />
+          ${this.t("flyin")}</label
+        >
         <label class="fp3d-check fp3d-wide" title=${this.t("sun_shadow_hint")}
           ><input type="checkbox" .checked=${s.sun_shadow !== false} @change=${(ev: Event) => set({ sun_shadow: (ev.target as HTMLInputElement).checked })} />
           ${this.t("sun_shadow")}</label
@@ -14911,6 +15340,16 @@ export class Fp3dEditor extends LitElement {
         color: var(--fp3d-warm);
         font-size: 12.5px;
       }
+      .fp3d-warn-btn {
+        border: none;
+        background: none;
+        padding: 0;
+        font: inherit;
+        font-size: 12.5px;
+        text-align: left;
+        cursor: pointer;
+        text-decoration: underline dotted;
+      }
       .fp3d-picture-group {
         display: grid;
         gap: 6px;
@@ -15045,6 +15484,16 @@ export class Fp3dEditor extends LitElement {
       .fp3d-style-preview fp3d-view3d {
         position: absolute;
         inset: 0;
+      }
+      .fp3d-workshop {
+        grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+        align-items: start;
+      }
+      .fp3d-workshop > .fp3d-style-preview {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        height: min(68vh, 620px);
       }
       .fp3d-style-group {
         display: grid;
@@ -15399,6 +15848,47 @@ export class Fp3dEditor extends LitElement {
       }
       .fp3d-row:hover {
         color: var(--fp3d-accent);
+      }
+      .fp3d-finish {
+        margin: 6px 0;
+      }
+      .fp3d-finish summary {
+        cursor: pointer;
+        font-weight: 600;
+      }
+      .fp3d-finish-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 5px;
+        margin: 6px 0;
+      }
+      .fp3d-finish-label {
+        width: 64px;
+        font-size: 12px;
+        color: var(--fp3d-muted);
+      }
+      .fp3d-swatch {
+        width: 22px;
+        height: 22px;
+        padding: 0;
+        border-radius: 50%;
+        border: 2px solid rgba(255, 255, 255, 0.18);
+        cursor: pointer;
+      }
+      .fp3d-swatch.on {
+        border-color: var(--fp3d-accent);
+        box-shadow: 0 0 0 2px rgba(55, 224, 255, 0.35);
+      }
+      .fp3d-swatch-own {
+        background: conic-gradient(#8e97a5 0 25%, #a67a52 0 50%, #edebe7 0 75%, #4a4f58 0);
+      }
+      .fp3d-swatch-pick {
+        width: 26px;
+        height: 24px;
+        padding: 0;
+        border: 0;
+        background: none;
       }
       .fp3d-check {
         display: flex;
@@ -16513,6 +17003,135 @@ export class Fp3dEditor extends LitElement {
         width: 100%;
         max-height: 100%;
         border-radius: 0;
+      }
+      /* ⚙ Settings: one dialog for all topics – they stand in groups on the left, the chosen one on the right. It keeps
+         its size from topic to topic, so nothing jumps */
+      .fp3d-dialog.fp3d-set {
+        display: grid;
+        box-sizing: border-box;
+        grid-template-rows: auto minmax(0, 1fr);
+        width: min(1020px, 100%);
+        height: min(840px, 100% - 16px);
+        overflow: hidden;
+        padding: 14px 18px 0;
+      }
+      .fp3d-dialog.fp3d-set.fp3d-set-slim {
+        width: min(1800px, 100%);
+        height: min(1000px, 100% - 16px);
+      }
+      .fp3d-set-fold {
+        margin-right: auto;
+      }
+      .fp3d-set-folded .fp3d-set-layout {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .fp3d-set-folded .fp3d-set-nav {
+        display: none;
+      }
+      .fp3d-set-head {
+        margin-bottom: 12px;
+        padding-bottom: 10px;
+        border-bottom: 1px solid var(--fp3d-line);
+      }
+      .fp3d-set-layout {
+        display: grid;
+        grid-template-columns: 200px minmax(0, 1fr);
+        gap: 20px;
+        min-height: 0;
+      }
+      .fp3d-set-nav {
+        display: grid;
+        align-content: start;
+        gap: 10px;
+        padding: 0 12px 12px 0;
+        overflow: auto;
+        border-right: 1px solid var(--fp3d-line);
+      }
+      .fp3d-set-group {
+        display: grid;
+        gap: 2px;
+      }
+      .fp3d-set-group h4 {
+        margin: 0 0 4px;
+        padding: 0 10px;
+        font-size: 12px;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+        color: var(--fp3d-soft);
+      }
+      .fp3d-set-item {
+        padding: 6px 10px;
+        border: 1px solid transparent;
+        border-radius: 8px;
+        background: none;
+        color: var(--fp3d-text);
+        font: inherit;
+        font-size: 14px;
+        text-align: left;
+        cursor: pointer;
+      }
+      .fp3d-set-item:hover {
+        background: rgba(55, 224, 255, 0.08);
+      }
+      .fp3d-set-item[aria-current="true"] {
+        background: rgba(55, 224, 255, 0.14);
+        border-color: var(--fp3d-accent);
+        font-weight: 600;
+      }
+      .fp3d-set-main {
+        min-width: 0;
+        overflow: auto;
+        padding: 0 6px 20px 0;
+      }
+      h3.fp3d-set-title {
+        margin: 0 0 12px;
+        font-size: 18px;
+        letter-spacing: 0;
+        text-transform: none;
+        color: var(--fp3d-text);
+      }
+      .fp3d-set-pick {
+        display: none;
+        padding: 10px 12px;
+        border-radius: 10px;
+        border: 1px solid var(--fp3d-line);
+        background: #0a1324;
+        color: var(--fp3d-text);
+        font: inherit;
+      }
+      /* card templates bring a list of their own: in a window too narrow for both, the topics become the choice on top */
+      @media (max-width: 1350px) {
+        .fp3d-set-slim .fp3d-set-layout {
+          grid-template-columns: 1fr;
+          grid-template-rows: auto minmax(0, 1fr);
+          gap: 12px;
+        }
+        .fp3d-set-slim .fp3d-set-nav {
+          display: none;
+        }
+        .fp3d-set-slim .fp3d-set-pick {
+          display: block;
+        }
+        .fp3d-set-fold {
+          display: none;
+        }
+      }
+      @media (max-width: 800px) {
+        .fp3d-set-layout {
+          grid-template-columns: 1fr;
+          grid-template-rows: auto minmax(0, 1fr);
+          gap: 12px;
+        }
+        .fp3d-set-nav {
+          display: none;
+        }
+        .fp3d-set-pick {
+          display: block;
+        }
+        .fp3d-dialog.fp3d-set {
+          height: 100%;
+          padding: 10px 12px 0;
+        }
       }
       .fp3d-menu-veil {
         position: fixed;
@@ -17987,16 +18606,16 @@ function binaryish(id: string): boolean {
   return /^(binary_sensor|input_boolean)\./.test(id);
 }
 
-/** Ready wall colours (names in German and English are plain enough for both). */
-const WALL_SWATCHES: [string, string][] = [
-  ["Weiß / White", "#f0ede8"],
-  ["Sand", "#e3d6bf"],
-  ["Salbei / Sage", "#a9b9a0"],
-  ["Taupe", "#a99c8e"],
-  ["Petrol", "#3f6b72"],
-  ["Terrakotta / Terracotta", "#c27b5a"],
-  ["Rauchblau / Smoke blue", "#8fa3b8"],
-  ["Anthrazit / Anthracite", "#4a4e55"],
+/** Ready wall colours: their German name, the English one (for every other language), the colour. */
+const WALL_SWATCHES: [string, string, string][] = [
+  ["Weiß", "White", "#f0ede8"],
+  ["Sand", "Sand", "#e3d6bf"],
+  ["Salbei", "Sage", "#a9b9a0"],
+  ["Taupe", "Taupe", "#a99c8e"],
+  ["Petrol", "Petrol", "#3f6b72"],
+  ["Terrakotta", "Terracotta", "#c27b5a"],
+  ["Rauchblau", "Smoke blue", "#8fa3b8"],
+  ["Anthrazit", "Anthracite", "#4a4e55"],
 ];
 
 /** The classic looks as a palette, the start of an own style made from one of them. */

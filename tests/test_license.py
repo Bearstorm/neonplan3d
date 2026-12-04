@@ -158,6 +158,15 @@ async def test_activate_install_and_update(hass: HomeAssistant, hass_ws_client, 
         },
         {"id": "fun_pets", "name": "Haustiere", "url": "https://shop/fun", "kind": "fun", "price": "0,00 €"},
         {"id": "pass", "name": "Supporter-Pass", "url": "https://shop/pass", "kind": "bundle", "supporter_pass": True},
+        {
+            "id": "pro_kitchen",
+            "name_en": "Kitchen kit",
+            "url": "https://shop/kitchen",
+            "kind": "pro",
+            "price": None,
+            "pass_only": True,
+            "pass_url": "https://shop/pass",
+        },
         {"id": "bad", "name": "No link", "url": "http://insecure"},
     ]
     catalog["loyalty"] = {"code": "NP-TREUE-AB12CD", "percent": 10}
@@ -174,8 +183,14 @@ async def test_activate_install_and_update(hass: HomeAssistant, hass_ws_client, 
     await client.send_json_auto_id({"type": "neonplan3d/license/get"})
     status = (await client.receive_json())["result"]
     assert status["packs"][0]["installed"] == 2 and status["error"] is None
-    assert [o["id"] for o in status["offers"]] == ["kino", "fun_pets", "pass"] and status["offers"][0]["new"]
-    assert [o["supporter_pass"] for o in status["offers"]] == [False, False, True]
+    assert [o["id"] for o in status["offers"]] == ["kino", "fun_pets", "pass", "pro_kitchen"]
+    assert status["offers"][0]["new"]
+    assert [o["supporter_pass"] for o in status["offers"]] == [False, False, True, False]
+    # a furniture workshop kit: only with the pass, no price, linked to the pass
+    kit = status["offers"][3]
+    assert kit["pass_only"] and kit["pass_url"] == "https://shop/pass"
+    assert kit["price"] == "" and kit["name"] == "Kitchen kit"
+    assert not status["offers"][0]["pass_only"] and status["offers"][0]["pass_url"] is None
     assert status["offers"][1]["kind"] == "fun"
     # the update is remembered for the extensions page
     assert [(u["id"], u["release"]) for u in status["updates"]] == [("shop.living", 2)]
@@ -286,3 +301,44 @@ async def test_a_pack_bound_elsewhere_is_refused_on_import(hass: HomeAssistant, 
     )
     result = await client.receive_json()
     assert not result["success"] and result["error"]["code"] == "wrong_instance"
+
+
+def test_previews_are_checked() -> None:
+    """The shop's preview list: only https links, known packs, plain ids and sizes that make sense."""
+    raw = {
+        "base": "https://mastershort.de/np-previews/",
+        "packs": [
+            {
+                "id": "mastershort.living",
+                "name": {"de": "Wohnzimmer"},
+                "price": {"de": "5,90 €"},
+                "url": {"de": "https://mastershort.de/?p=1273", "en": "http://x"},
+            },
+            {"id": "bad id!", "name": {"de": "x"}},
+        ],
+        "items": [
+            {
+                "p": "mastershort.living",
+                "id": "sofa_3",
+                "name": {"de": "Sofa", "en": "Sofa"},
+                "size": [2.1, 0.9, 0.8],
+                "room": ["living"],
+                "electric": 1,
+            },
+            {"p": "mastershort.living", "id": "huge", "name": {"de": "x"}, "size": [500, 1, 1]},
+            {"p": "other", "id": "x", "name": {"de": "x"}, "size": [1, 1, 1]},
+        ],
+        "bundle": {"name": {"de": "Alles-Bundle"}, "price": {"de": "54,90 €"}, "url": {"de": "javascript:alert(1)"}},
+    }
+    out = lic.clean_previews(raw)
+    assert [p["id"] for p in out["packs"]] == ["mastershort.living"]
+    assert out["packs"][0]["url"] == {"de": "https://mastershort.de/?p=1273"}
+    assert [i["id"] for i in out["items"]] == ["sofa_3"]
+    assert out["items"][0]["electric"] is True
+    assert out["bundle"] is None
+    # a pack the shop's bundle does not hold is marked; an older list without the mark means "in the bundle"
+    assert out["packs"][0]["bundle"] is True
+    newer = lic.clean_previews({"packs": [{"id": "mastershort.homelab", "name": {"de": "Homelab"}, "bundle": False}]})
+    assert newer["packs"][0]["bundle"] is False
+    with pytest.raises(lic.LicenseError):
+        lic.clean_previews([])

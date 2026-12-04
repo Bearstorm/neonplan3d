@@ -39,10 +39,11 @@ STUDIO_KEYS = {"bdac241ae58b"}
 
 _ID = vol.All(str, vol.Match(r"^[a-z0-9][a-z0-9_.-]{0,39}$"))
 _TEXT = vol.All(str, vol.Length(min=1, max=80))
-# a colour: "#rrggbb" or a role of the built-in palette (so packs follow the look of the plan)
+# a colour: "#rrggbb" or a role of the built-in palette (so packs follow the look of the plan); "front" (3.5) marks
+# door and drawer fronts, drawn like "white" until a finish tells fronts and carcass apart (#1177)
 _COLOR = vol.Any(
     vol.Match(r"^#[0-9a-fA-F]{6}$"),
-    vol.In(["body", "fabric", "cushion", "wood", "white", "metal", "dark", "glass", "plant", "pot", "accent"]),
+    vol.In(["body", "fabric", "cushion", "wood", "white", "front", "metal", "dark", "glass", "plant", "pot", "accent"]),
 )
 _FRACTION = vol.All(vol.Coerce(float), vol.Range(min=-0.5, max=0.5))
 _SPAN = vol.All(vol.Coerce(float), vol.Range(min=0.001, max=1))
@@ -53,7 +54,7 @@ _METRES = vol.All(vol.Coerce(float), vol.Range(min=0.01, max=10))
 # and height of the item height. A cylinder's diameter is the smaller of w and d.
 PART_SCHEMA = vol.Schema(
     {
-        vol.Required("shape"): vol.In(["box", "cyl", "loft"]),
+        vol.Required("shape"): vol.In(["box", "cyl", "loft", "poly"]),
         vol.Required("x"): _FRACTION,
         vol.Required("z"): _FRACTION,
         vol.Required("w"): _SPAN,
@@ -62,6 +63,9 @@ PART_SCHEMA = vol.Schema(
         vol.Required("h"): _SPAN,
         vol.Required("color"): _COLOR,
         vol.Optional("top"): _COLOR,
+        # the finish a part in a colour of its own follows (3.5, #1175): it keeps its colour until a placed item gets
+        # that finish (a chair's red cover takes the fabric colour, a table's oak top the wood colour)
+        vol.Optional("finish"): vol.In(["wood", "fabric", "front", "body"]),
         # outline: True (soft blue), "glow" (cyan like the walls) or "faint"
         vol.Optional("edges", default=False): vol.Any(bool, vol.In(["glow", "faint"])),
         # lamps: the part shines in the colour and brightness of the linked light
@@ -73,8 +77,13 @@ PART_SCHEMA = vol.Schema(
         vol.Optional("tz"): _FRACTION,
         vol.Optional("tw"): _SPAN,
         vol.Optional("td"): _SPAN,
-        # cylinder axis: upright (default) or lying along x or z (wheels, rollers)
+        # cylinder axis: upright (default) or lying along x or z (wheels, rollers); a poly is pushed along it
         vol.Optional("axis"): vol.In(["x", "y", "z"]),
+        # poly (4.0.7): its outline in the part's own box, 3 to 24 points in fractions of it (a winder's wedge, a
+        # stringer's side view); an older NeonPlan draws the box
+        vol.Optional("pts"): vol.All(
+            [vol.All(vol.ExactSequence([_FRACTION, _FRACTION]), vol.Coerce(list))], vol.Length(min=3, max=24)
+        ),
         # turn of the part around its own centre (degrees around the vertical axis): spiral steps, diagonals
         vol.Optional("rot"): vol.All(vol.Coerce(float), vol.Range(min=-360, max=360)),
         # free sizes (1.23): the measures that stay when the item is resized ("w", "d", "h" or several): legs,
@@ -84,6 +93,18 @@ PART_SCHEMA = vol.Schema(
         vol.Optional("advent"): vol.All(vol.Coerce(int), vol.Range(min=1, max=4)),
         # fan blades (3.2.1, #1084): turn while the item's fan runs, about the upright ("y") or the front axis ("z")
         vol.Optional("spin"): vol.In(["y", "z"]),
+        # a live part (3.4): moves or lights with the entity of one of the item's slots - a door opens ("open",
+        # turning about an edge by `amount` degrees), a drawer slides out ("slide", a share of the depth), a drum
+        # turns ("spin"), a tank fills ("level"), a status light shows ok / off / a fault ("blink"), a part glows
+        vol.Optional("bind"): vol.Schema(
+            {
+                vol.Required("slot"): vol.All(str, vol.Match(r"^[a-z0-9_]{1,24}$")),
+                vol.Required("kind"): vol.In(["open", "slide", "spin", "level", "blink", "glow"]),
+                vol.Optional("hinge"): vol.In(["left", "right", "top", "bottom"]),
+                vol.Optional("axis"): vol.In(["x", "y", "z"]),
+                vol.Optional("amount"): vol.All(vol.Coerce(float), vol.Range(min=0, max=180)),
+            }
+        ),
     }
 )
 
@@ -100,7 +121,17 @@ SYMBOL_SCHEMA = vol.Any(
         }
     ),
     vol.Schema({vol.Required("shape"): "circle", "x": _FRACTION, "z": _FRACTION, "r": _SPAN}),
-    vol.Schema({vol.Required("shape"): "line", "x1": _FRACTION, "z1": _FRACTION, "x2": _FRACTION, "z2": _FRACTION}),
+    # strong: drawn like the arrow of a built-in stair (a walking line)
+    vol.Schema(
+        {
+            vol.Required("shape"): "line",
+            "x1": _FRACTION,
+            "z1": _FRACTION,
+            "x2": _FRACTION,
+            "z2": _FRACTION,
+            vol.Optional("strong"): bool,
+        }
+    ),
 )
 
 ITEM_SCHEMA = vol.Schema(
@@ -146,6 +177,38 @@ ITEM_SCHEMA = vol.Schema(
         vol.Optional("tags"): vol.All([vol.All(str, vol.Length(min=1, max=30))], vol.Length(max=12)),
         vol.Optional("family"): _ID,
         vol.Optional("variant"): vol.All({vol.All(str, vol.Length(min=2, max=5)): _TEXT}, vol.Length(min=1, max=10)),
+        # slots of the live parts (3.4): the editor links an entity to each (names by language, fitting domains)
+        vol.Optional("slots"): vol.All(
+            [
+                vol.Schema(
+                    {
+                        vol.Required("id"): vol.All(str, vol.Match(r"^[a-z0-9_]{1,24}$")),
+                        vol.Required("name"): vol.All(
+                            {vol.All(str, vol.Length(min=2, max=5)): _TEXT}, vol.Length(min=1, max=24)
+                        ),
+                        vol.Optional("domains"): vol.All(
+                            [vol.All(str, vol.Match(r"^[a-z_]{2,30}$"))], vol.Length(max=8)
+                        ),
+                    }
+                )
+            ],
+            vol.Length(max=8),
+        ),
+    }
+)
+
+# Items a plan carries itself (made by a module, kept in the plan's settings and drawn like pack items on every
+# device): the same format with limits of their own - such an item may be made of more parts - and with the openings
+# it cuts into the floor above (convex polygons, metres from the item's centre) instead of its parts' footprints
+MAX_PLAN_ITEMS = 80
+_HOLE_POINT = vol.All([vol.All(vol.Coerce(float), vol.Range(min=-25, max=25))], vol.Length(min=2, max=2))
+PLAN_ITEM_SCHEMA = ITEM_SCHEMA.extend(
+    {
+        vol.Required("parts"): vol.All([PART_SCHEMA], vol.Length(min=1, max=400)),
+        vol.Optional("symbol"): vol.All([SYMBOL_SCHEMA], vol.Length(max=160)),
+        vol.Optional("holes"): vol.All([vol.All([_HOLE_POINT], vol.Length(min=3, max=16))], vol.Length(max=32)),
+        # its size is set by the module that made it: the editor does not let it be resized
+        vol.Optional("fixed_size"): bool,
     }
 )
 
